@@ -51,15 +51,27 @@ def run(source, *, indexes=(), path=(), env=None, flags=(), importer=ROOT):
 
     The importer is imported from `importer`, then indexes are installed and
     the source is executed in a clean environment. Everything it imports goes
-    through the installed indexes exactly as it would in an environment.
+    through the installed indexes exactly as it would in an environment. The
+    source may call `spy(module, *names, prefix)` to record, in `touched`,
+    the calls of the named functions of a module on paths under prefix.
     """
     bootstrap = f"""
-import sys
+import os, sys
 sys.path += {[str(p) for p in path]!r}
 sys.path.insert(0, {str(importer)!r})
 import nix_importer
 nix_importer.install(*{[str(i) for i in indexes]!r})
-exec(compile({textwrap.dedent(source)!r}, "<test>", "exec"), {{"__name__": "__main__"}})
+
+touched = []
+def spy(module, *names, prefix):
+    for name in names:
+        def wrapper(path, *args, function=getattr(module, name), name=name, **kwargs):
+            if isinstance(path, (str, os.PathLike)) and os.fspath(path).startswith(prefix):
+                touched.append((name, os.fspath(path)))
+            return function(path, *args, **kwargs)
+        setattr(module, name, wrapper)
+
+exec(compile({textwrap.dedent(source)!r}, "<test>", "exec"), {{"__name__": "__main__", "spy": spy, "touched": touched}})
 """
     environment = {k: v for k, v in os.environ.items() if k not in INHERITED}
     environment.update(env or {})

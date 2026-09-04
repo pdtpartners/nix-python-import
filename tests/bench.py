@@ -13,7 +13,13 @@ import tempfile
 import time
 from pathlib import Path
 
-WORKLOADS = (("Startup, no-op", "pass"), ("`import numpy`", "import numpy"))
+WORKLOADS = (
+    ("Startup, no-op", "pass"),
+    ("`import numpy`", "import numpy"),
+    ("`inspect.getmodule`", "import inspect, numpy; inspect.getmodule(numpy.show_config.__code__)"),
+    ("`importlib.metadata`", "import numpy; from importlib import metadata; metadata.entry_points(); metadata.version('numpy')"),
+    ("`inspect.getsource`, 20 times", "import inspect, numpy; [inspect.getsource(numpy.show_config) for _ in range(20)]"),
+)
 RUNS = 15
 QUOTED = re.compile(r'"(/nix/store/[^"]*)"')
 STORE = re.compile(r"/nix/store/[a-z0-9]{32}-[^/]+")

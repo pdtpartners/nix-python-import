@@ -35,6 +35,20 @@ class ImporterTests(unittest.TestCase):
             cls.site / "fixture-1.2.3.dist-info/METADATA",
             "Metadata-Version: 2.1\nName: fixture\nVersion: 1.2.3\n",
         )
+        write(cls.site / "fixture-1.2.3.dist-info/entry_points.txt", "[fixture.plugins]\nchild = fixture.child\n")
+        write(cls.site / "fixture-1.2.3.dist-info/top_level.txt", "fixture\n")
+        write(cls.site / "fixture-1.2.3.dist-info/licenses/LICENSE", "MIT\r\nlicense\n")
+        write(cls.override / "mutable-0.1.dist-info/METADATA", "Metadata-Version: 2.1\nName: mutable\nVersion: 0.1\n")
+        # A package behind a chain of symlinks and a directory merged file by
+        # file, as buildEnv lays out an environment.
+        cls.store = cls.tmp / "store"
+        write(cls.store / "chained/__init__.py", "VALUE = 'chained'\n")
+        write(cls.store / "chained/deep/leaf.py", "VALUE = 'leaf'\n")
+        (cls.tmp / "link").symlink_to(cls.store)
+        (cls.site / "chained").symlink_to(cls.tmp / "link/chained")
+        write(cls.store / "merged/one.py", "VALUE = 'one'\n")
+        write(cls.site / "merged/two.py", "VALUE = 'two'\n")
+        (cls.site / "merged/one.py").symlink_to(cls.tmp / "link/merged/one.py")
         write(cls.site / "namespace/first.py", "VALUE = 'first'\n")
         write(cls.other / "namespace/second.py", "VALUE = 'second'\n")
         write(cls.override / "namespace/mutable.py", "VALUE = 'mutable'\n")
@@ -86,14 +100,94 @@ class ImporterTests(unittest.TestCase):
             """
         )
 
-    def test_resources_and_distribution_metadata(self):
+    def test_resources(self):
         self.run_indexed(
             """
-            from importlib import metadata, resources
+            from importlib import resources
             import fixture
 
             assert resources.files(fixture).joinpath("data", "payload.txt").read_text() == "resource payload\\n"
+            """
+        )
+
+    def test_paths_of_found_modules_are_answered_from_the_index(self):
+        # inspect.getmodule resolves the real path of every imported module,
+        # which walks every symlink of an environment; the index knows them.
+        self.run_indexed(
+            f"""
+            import inspect, os, fixture.child, chained.deep.leaf, merged.one, merged.two
+            real = {{
+                fixture.child: {str(self.site / "fixture/child.py")!r},
+                chained: {str(self.store / "chained/__init__.py")!r},
+                chained.deep.leaf: {str(self.store / "chained/deep/leaf.py")!r},
+                merged.one: {str(self.store / "merged/one.py")!r},
+                merged.two: {str(self.site / "merged/two.py")!r},
+            }}
+            spy(os, "stat", "lstat", "readlink", prefix={str(self.site)!r})
+            for module, path in real.items():
+                assert os.path.exists(module.__file__) and os.path.realpath(module.__file__) == path, module
+            assert inspect.getmodule(fixture.child.compute.__code__) is fixture.child  # scans every module
+            assert not touched, touched
+            assert not os.path.exists({str(self.site / "fixture/missing.py")!r}) and touched
+            """
+        )
+
+    def test_modules_imported_before_installation_are_covered(self):
+        self.run_indexed(
+            f"""
+            import os, fixture, nix_importer
+            nix_importer.install({str(self.index)!r})
+            spy(os, "stat", "lstat", "readlink", prefix={str(self.site)!r})
+            assert os.path.realpath(fixture.__file__) == {str(self.site / "fixture/__init__.py")!r}
+            assert not touched, touched
+            """,
+            indexes=[],
+        )
+
+    def test_distribution_metadata_is_read_from_the_index(self):
+        # The distributions of an indexed directory come from the index, in
+        # sys.path order with those of other directories, which are scanned.
+        self.run_indexed(
+            f"""
+            import io, os, pathlib
+            from importlib import metadata
+            spy(os, "stat", "listdir", prefix={str(self.site)!r})
+            spy(io, "open", prefix={str(self.site)!r})
             assert metadata.version("fixture") == "1.2.3"
+            assert metadata.version("Fixture") == "1.2.3"
+            assert [d.metadata["Name"] for d in metadata.distributions()] == ["mutable", "fixture"]
+            assert metadata.packages_distributions() == {{"fixture": ["fixture"]}}
+            (plugin,) = metadata.entry_points(group="fixture.plugins")
+            assert plugin.name == "child" and plugin.load().compute() == 42 and plugin.dist.version == "1.2.3"
+            fixture = metadata.distribution("fixture")
+            assert fixture.read_text("licenses/LICENSE") == "MIT\\nlicense\\n"
+            assert fixture.read_text("RECORD") is None and fixture.files is None
+            assert fixture.locate_file("fixture/child.py") == pathlib.Path({str(self.site / "fixture/child.py")!r})
+            assert str(fixture._path) == {str(self.site / "fixture-1.2.3.dist-info")!r}
+            assert not touched, touched
+            try:
+                metadata.version("missing")
+            except metadata.PackageNotFoundError:
+                pass
+            """,
+            env={"PYTHONPATH": str(self.override)},
+        )
+
+    def test_source_lines_of_found_modules_are_not_revalidated(self):
+        # linecache checks a cached file's size and mtime on every use;
+        # files in an index cannot change, files elsewhere are still checked.
+        self.run_indexed(
+            f"""
+            import inspect, linecache, os, fixture.child, runtime
+            first = inspect.getsourcelines(fixture.child.compute)
+            spy(os, "stat", prefix={str(self.site)!r})
+            assert inspect.getsourcelines(fixture.child.compute) == first
+            linecache.checkcache()
+            assert not touched, touched
+            assert inspect.getsource(runtime) == "SOURCE = 'index'\\n"
+            with open(runtime.__file__.replace({str(self.site)!r}, {str(self.override)!r}), "w") as handle:
+                handle.write("SOURCE = 'changed'\\n")
+            import importlib; importlib.invalidate_caches()
             """
         )
 

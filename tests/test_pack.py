@@ -47,7 +47,8 @@ class PackTests(unittest.TestCase):
         write(root / "__init__.py")
         write(root / "__pycache__/stale.cpython-313.pyc")
         write(root / "site-packages/nested.py")
-        write(root / "alpha-1.0.dist-info/METADATA")
+        write(root / "alpha-1.0.dist-info/METADATA", "Name: alpha\r\n")
+        write(root / "alpha-1.0.dist-info/licenses/LICENSE", "MIT\n")
 
         first = self.tmp / "first.idx"
         pack(self.tmp, "site", first)
@@ -70,6 +71,13 @@ class PackTests(unittest.TestCase):
         )
         self.assertEqual(sorted(index.trees), ["", "alpha-1.0.dist-info", "namespace", "package"])
         self.assertEqual(index.tree("namespace")[0], {"namespace", "namespace/data"})
+        # Without symlinks, only the directory itself has a recorded real path.
+        self.assertEqual([tree[2] for tree in map(index.tree, index.trees)], [{"": str(root)}, {}, {}, {}])
+        self.assertEqual(index.real("package/__init__.py"), str(root / "package/__init__.py"))
+        texts = index.tree("alpha-1.0.dist-info")[3]
+        self.assertEqual(sorted(texts), ["METADATA", "licenses/LICENSE"])
+        self.assertEqual(bytes(index.read(*texts["METADATA"])), b"Name: alpha\r\n")
+        self.assertEqual([tree[3] for tree in map(index.tree, ["", "namespace", "package"])], [{}, {}, {}])
         self.assertIsNone(found["broken"][1])
         self.assertIsNone(found["native"][1])
         self.assertEqual(value(index, "alpha"), 42)
@@ -92,6 +100,8 @@ class PackTests(unittest.TestCase):
         index = nix_importer.Index(str(output))
         self.assertEqual(set(entries(index)), {"pkg/sub/module", "pkg/alias/module"})
         self.assertEqual(index.tree("pkg")[0], {"pkg", "pkg/sub", "pkg/alias"})
+        self.assertEqual(index.tree("pkg")[2], {"pkg/alias": str(root / "pkg/sub")})
+        self.assertEqual(index.real("pkg/alias/module.py"), str(root / "pkg/sub/module.py"))
 
     def test_bytecode_is_copied_from_indexes_of_the_resolved_source(self):
         one, two, final = self.tmp / "one", self.tmp / "two", self.tmp / "final"
@@ -128,6 +138,9 @@ class PackTests(unittest.TestCase):
                 "winner": "two",
             },
         )
+        self.assertEqual(index.tree("")[2], {"": str(final), "renamed.py": str(two / "winner.py"), "winner.py": str(two / "winner.py")})
+        self.assertEqual(index.tree("collision")[2], {"collision": str(two / "collision")})
+        self.assertEqual(index.real("namespace/one.py"), str(one / "namespace/one.py"))
         two = nix_importer.Index(str(two_index))
         self.assertEqual(
             bytes(index.read(*entries(index)["winner"][1])), bytes(two.read(*entries(two)["winner"][1]))
