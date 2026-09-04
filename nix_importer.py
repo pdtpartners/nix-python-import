@@ -9,19 +9,18 @@ are immutable, so absence in the index means absence on disk.
 
 Build an index with `python nix_importer.py PREFIX DIRECTORY OUTPUT` for
 the modules under PREFIX/DIRECTORY. Naming other indexes after OUTPUT
-reuses their bytecode by reference instead of compiling again, which is how
-an environment's index stays small while sharing the bytecode of every
-package it contains.
+copies their bytecode instead of compiling again, which is how an
+environment's index is built quickly while holding everything it serves in
+one file.
 
-An index file holds the bytecode compiled for it, then the marshalled
-metadata `(magic, files, prefix, directory, trees)`, then the metadata's
-length in four little-endian bytes. `files` lists the indexes whose bytecode
-this one reuses. `trees` maps each top-level directory, and "" for the
-top-level files, to marshalled `(dirs, modules)`: the directories under it,
-and its modules keyed by path without suffix, each as `(suffix, bytecode)`
-where `bytecode` is `(file, offset, length)` in `files`, or in this index
-when `file` is None, or None for a module Python loads on its own, such as
-an extension or source that did not compile.
+An index file holds the bytecode of its modules, then the marshalled
+metadata `(magic, prefix, directory, trees)`, then the metadata's length in
+four little-endian bytes. `trees` maps each top-level directory, and "" for
+the top-level files, to marshalled `(dirs, modules)`: the directories under
+it, and its modules keyed by path without suffix, each as `(suffix,
+bytecode)` where `bytecode` is `(offset, length)` in this file, or None for
+a module Python loads on its own, such as an extension or source that did
+not compile.
 
 Activate indexes with `install(...)`, normally from a `.pth` file in the
 environment's site-packages. Each index is served at its recorded
@@ -55,15 +54,6 @@ here = os.path.dirname(__file__)
 PREFIX = here[: -len(SITE) - 1] if here.endswith("/" + SITE) else None
 
 
-def mapped(file):
-    """The contents of file as a read-only memory map."""
-    fd = os.open(file, os.O_RDONLY)
-    try:
-        return memoryview(mmap.mmap(fd, 0, access=mmap.ACCESS_READ))
-    finally:
-        os.close(fd)
-
-
 class Index:
     """The modules under one directory, and where their bytecode is.
 
@@ -72,15 +62,16 @@ class Index:
     """
 
     def __init__(self, file):
-        view = mapped(file)
-        size = int.from_bytes(view[-4:], "little")
-        magic, self.files, self.prefix, self.directory, self.trees = marshal.loads(
-            view[-4 - size : -4]
-        )
+        fd = os.open(file, os.O_RDONLY)
+        try:
+            self.view = memoryview(mmap.mmap(fd, 0, access=mmap.ACCESS_READ))
+        finally:
+            os.close(fd)
+        size = int.from_bytes(self.view[-4:], "little")
+        magic, self.prefix, self.directory, self.trees = marshal.loads(self.view[-4 - size : -4])
         if magic != MAGIC_NUMBER:
             raise ImportError(f"{file} holds bytecode for another Python")
         self.file = file
-        self.maps = {None: view}
         self.roots = {f"{self.prefix}/{self.directory}"}
         if PREFIX:
             self.roots.add(f"{PREFIX}/{self.directory}")
@@ -110,10 +101,8 @@ class Index:
             tree = self.trees[top] = (frozenset(dirs), modules)
         return tree
 
-    def read(self, file, offset, length):
-        if file not in self.maps:
-            self.maps[file] = mapped(self.files[file])
-        return self.maps[file][offset : offset + length]
+    def read(self, offset, length):
+        return self.view[offset : offset + length]
 
 
 class Finder(external.FileFinder):
@@ -220,30 +209,24 @@ def scan(root):
 
 
 def pack(prefix, directory, output, reuse=()):
-    """Write the index of prefix/directory to output, reusing bytecode from reuse."""
+    """Write the index of prefix/directory to output, copying bytecode from reuse."""
     root = os.path.join(prefix, directory)
     reusable = {}
     for index in map(Index, reuse):
         for top in list(index.trees):
             for key, (suffix, bytecode) in index.tree(top)[1].items():
                 if bytecode:
-                    file, offset, length = bytecode
                     source = os.path.realpath(f"{index.prefix}/{index.directory}/{key}{suffix}")
-                    reusable[source] = (index.file if file is None else index.files[file], offset, length)
+                    reusable[source] = index.read(*bytecode)
 
-    files = []
     body = bytearray()
     modules = {}
     compiled = reused = 0
     dirs, found = scan(root)
     for key, suffix in found.items():
         location = f"{root}/{key}{suffix}"
-        bytecode = reusable.get(os.path.realpath(location))
-        if bytecode:
-            file, offset, length = bytecode
-            if file not in files:
-                files.append(file)
-            bytecode = (files.index(file), offset, length)
+        data = reusable.get(os.path.realpath(location))
+        if data is not None:
             reused += 1
         elif suffix.endswith(tuple(external.SOURCE_SUFFIXES)):
             try:
@@ -253,9 +236,11 @@ def pack(prefix, directory, output, reuse=()):
                 print(f"{location}: {error}", file=sys.stderr)
             else:
                 data = marshal.dumps(code)
-                bytecode = (None, len(body), len(data))
-                body += data
                 compiled += 1
+        bytecode = None
+        if data is not None:
+            bytecode = (len(body), len(data))
+            body += data
         modules[key] = (suffix, bytecode)
 
     # Group entries by top-level directory; see Index.tree.
@@ -267,7 +252,7 @@ def pack(prefix, directory, output, reuse=()):
         trees.get(key.partition("/")[0], trees[""])[1][key] = entry
     trees = {top: marshal.dumps(trees[top]) for top in sorted(trees)}
 
-    meta = marshal.dumps((MAGIC_NUMBER, files, os.path.abspath(prefix), directory, trees))
+    meta = marshal.dumps((MAGIC_NUMBER, os.path.abspath(prefix), directory, trees))
     with open(output, "wb") as handle:
         handle.write(body + meta + len(meta).to_bytes(4, "little"))
     print(f"{output}: {len(modules)} modules, {compiled} compiled, {reused} reused", file=sys.stderr)

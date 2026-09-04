@@ -1,4 +1,4 @@
-"""The packer records what FileFinder would find and reuses bytecode."""
+"""The packer records what FileFinder would find and copies bytecode."""
 
 import importlib.machinery
 import importlib.util
@@ -56,7 +56,7 @@ class PackTests(unittest.TestCase):
         self.assertEqual(data, first.read_bytes())
 
         index = nix_importer.Index(str(first))
-        self.assertEqual((index.prefix, index.directory, index.files), (str(self.tmp), "site", []))
+        self.assertEqual((index.prefix, index.directory), (str(self.tmp), "site"))
         found = entries(index)
         self.assertEqual(
             {key: suffix for key, (suffix, _) in found.items()},
@@ -93,7 +93,7 @@ class PackTests(unittest.TestCase):
         self.assertEqual(set(entries(index)), {"pkg/sub/module", "pkg/alias/module"})
         self.assertEqual(index.tree("pkg")[0], {"pkg", "pkg/sub", "pkg/alias"})
 
-    def test_bytecode_is_reused_by_resolved_source(self):
+    def test_bytecode_is_copied_from_indexes_of_the_resolved_source(self):
         one, two, final = self.tmp / "one", self.tmp / "two", self.tmp / "final"
         write(one / "winner.py", "VALUE = 'one'\n")
         write(one / "only_cached.py", "VALUE = 'not selected'\n")
@@ -117,7 +117,6 @@ class PackTests(unittest.TestCase):
         self.assertIn("6 modules, 1 compiled, 5 reused", completed.stderr)
 
         index = nix_importer.Index(str(output))
-        self.assertEqual(index.files, [str(two_index), str(one_index)])
         self.assertEqual(
             {key: value(index, key) for key in entries(index)},
             {
@@ -129,8 +128,10 @@ class PackTests(unittest.TestCase):
                 "winner": "two",
             },
         )
-        two_winner = entries(nix_importer.Index(str(two_index)))["winner"][1]
-        self.assertEqual(entries(index)["winner"][1], (0,) + two_winner[1:])
+        two = nix_importer.Index(str(two_index))
+        self.assertEqual(
+            bytes(index.read(*entries(index)["winner"][1])), bytes(two.read(*entries(two)["winner"][1]))
+        )
 
         (final / "winner.py").unlink()
         (final / "winner.py").symlink_to(one / "winner.py")

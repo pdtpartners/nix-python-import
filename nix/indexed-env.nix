@@ -10,7 +10,7 @@ let
   inherit (pkgs) lib;
   importer = pkgs.callPackage ./importer.nix { inherit python; };
 
-  # Index the modules under prefix/directory, reusing bytecode from other indexes.
+  # Index the modules under prefix/directory, copying bytecode from other indexes.
   index =
     name: prefix: directory: reuse:
     pkgs.runCommand "${name}-index" { } ''
@@ -38,10 +38,18 @@ let
       // {
         extraLibs = packages;
         # Runs after the user's postBuild, so the index sees the final tree.
+        # The importer's links into its own package are replaced by copies
+        # and the standard library index is copied too, so importing pure
+        # Python modules touches no store path but the environment's and
+        # the interpreter's.
         postBuild = postBuild + ''
+          for link in "${site}"/nix_importer.py "${site}"/__pycache__/nix_importer.*.pyc; do
+            cp --remove-destination "$(readlink "$link")" "$link"
+          done
+          cp ${stdlib} "${site}/nix_importer_stdlib.idx"
           ${python.interpreter} ${../nix_importer.py} "$out" ${python.sitePackages} \
             "${site}/nix_importer.idx" ${toString indexes}
-          echo "import nix_importer; nix_importer.install('${stdlib}', '${site}/nix_importer.idx')" \
+          echo "import nix_importer; nix_importer.install('${site}/nix_importer_stdlib.idx', '${site}/nix_importer.idx')" \
             > "${site}/00-nix-python-import.pth"
         '';
       }

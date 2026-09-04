@@ -19,13 +19,16 @@ Measured on `python3.withPackages (ps: [ ps.numpy ])` against the same
 environment built with `withPackagesIndexed`, Linux, warm page cache, median
 of 15 runs:
 
-| Workload       | Standard             | Indexed              |
-| -------------- | -------------------- | -------------------- |
-| Startup, no-op | 12.5 ms, 553 syscalls | 12.8 ms, 480 syscalls |
-| `import numpy` | 72.1 ms, 3,374 syscalls | 65.4 ms, 744 syscalls |
+| Workload       | Standard                              | Indexed                             |
+| -------------- | ------------------------------------- | ----------------------------------- |
+| Startup, no-op | 13.9 ms, 513 syscalls, 6 store paths  | 14.7 ms, 433 syscalls, 6 store paths |
+| `import numpy` | 83.2 ms, 3,322 syscalls, 10 store paths | 74.1 ms, 682 syscalls, 10 store paths |
 
 Fewer syscalls matter most where each one is slow, such as a Nix store
-served over a network filesystem. Run the benchmark on Linux with:
+served over a network filesystem. On a store that fetches each store path on
+first use, the number of distinct store paths a process touches matters as
+much, so an indexed environment keeps everything its imports need in its
+own store path. Run the benchmark on Linux with:
 
 ```sh
 nix run github:pdtpartners/nix-python-import#bench
@@ -101,13 +104,16 @@ interpreter it is for, run at Nix build time:
 - one index per interpreter for its standard library,
 - one index per package for its site-packages,
 - one index per environment for its final site-packages, built after the
-  environment is assembled. Instead of compiling again it references the
-  bytecode in the package indexes, so it holds metadata only.
+  environment is assembled. Instead of compiling again it copies the
+  bytecode from the package indexes, so it holds everything it serves.
 
-The environment's `.pth` file installs the standard library index and the
-environment index. Each becomes an entry in `sys.path_hooks` that claims the
-`sys.path` entries it covers and serves `find_spec` from memory. Bytecode is
-read zero-copy from memory-mapped index files, which are mapped on first use.
+The environment's site-packages holds that index, a copy of the standard
+library index, and the importer itself rather than links to them, so a
+process importing pure-Python modules touches no store path beyond the
+environment's and the interpreter's. The `.pth` file installs both indexes.
+Each becomes an entry in `sys.path_hooks` that claims the `sys.path` entries
+it covers and serves `find_spec` from memory. Bytecode is read zero-copy from
+the memory-mapped index files.
 
 Indexes record absolute store paths, and are also served at the same
 relative paths under whichever prefix the importer was imported from. That

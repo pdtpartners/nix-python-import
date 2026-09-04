@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Measure the wall time and syscall counts shown in the README.
+"""Measure the wall time, syscall counts and store paths shown in the README.
 
 Usage: bench.py STRACE STANDARD INDEXED, the last two being Python interpreters.
 """
 
 import os
+import re
 import statistics
 import subprocess
 import sys
@@ -14,6 +15,8 @@ from pathlib import Path
 
 WORKLOADS = (("Startup, no-op", "pass"), ("`import numpy`", "import numpy"))
 RUNS = 15
+QUOTED = re.compile(r'"(/nix/store/[^"]*)"')
+STORE = re.compile(r"/nix/store/[a-z0-9]{32}-[^/]+")
 
 
 def wall_time(python, source):
@@ -40,14 +43,32 @@ def syscalls(strace, python, source):
         return int(total[-1].split()[0])
 
 
+def store_paths(strace, python, source):
+    """Count the store paths touched by running source in a fresh interpreter, symlink targets included."""
+    with tempfile.TemporaryDirectory() as directory:
+        trace = Path(directory, "trace")
+        subprocess.run(
+            [strace, "-qq", "-f", "-e", "trace=%file", "-o", trace, "--", python, "-I", "-c", source],
+            check=True,
+            capture_output=True,
+        )
+        paths = set()
+        for path in QUOTED.findall(trace.read_text()):
+            for resolved in (path, os.path.realpath(path)):
+                paths.update(STORE.findall(resolved))
+        return len(paths)
+
+
 def main(strace, *pythons):
     print("| Workload | Standard | Indexed |")
     print("| --- | --- | --- |", flush=True)
     for label, source in WORKLOADS:
-        cells = [
-            f"{wall_time(python, source):.1f} ms, {syscalls(strace, python, source):,} syscalls"
-            for python in pythons
-        ]
+        cells = []
+        for python in pythons:
+            cells.append(
+                f"{wall_time(python, source):.1f} ms, {syscalls(strace, python, source):,} syscalls, "
+                f"{store_paths(strace, python, source)} store paths"
+            )
         print(f"| {label} | {' | '.join(cells)} |", flush=True)
 
 
