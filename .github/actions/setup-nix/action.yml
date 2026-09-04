@@ -1,0 +1,8 @@
+name: Setup Nix
+description: Install Nix with caching
+
+runs:
+  using: composite
+  steps:
+    - uses: cachix/install-nix-action@v31
+    - uses: DeterminateSystems/magic-nix-cache-action@main

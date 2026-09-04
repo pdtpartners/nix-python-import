@@ -1,0 +1,154 @@
+"""The packer records what FileFinder would find and reuses bytecode."""
+
+import importlib.machinery
+import importlib.util
+import marshal
+import tempfile
+import unittest
+from pathlib import Path
+
+from support import pack, write
+import nix_importer
+
+EXTENSION = importlib.machinery.EXTENSION_SUFFIXES[0]
+
+
+def entries(index):
+    """Every module of an index as key: (suffix, bytecode)."""
+    result = {}
+    for top in list(index.trees):
+        result.update(index.tree(top)[1])
+    return result
+
+
+def value(index, key):
+    suffix, bytecode = entries(index)[key]
+    namespace = {}
+    exec(marshal.loads(index.read(*bytecode)), namespace)
+    return namespace["VALUE"]
+
+
+class PackTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.tmp = Path(self.temporary.name).resolve()
+        self.addCleanup(self.temporary.cleanup)
+
+    def test_records_what_file_finder_would_find(self):
+        root = self.tmp / "site"
+        write(root / "alpha.py", "VALUE = 42\n")
+        write(root / "broken.py", "def broken(:\n")
+        write(root / "package/__init__.py", "VALUE = 'package'\n")
+        write(root / "package.py", "VALUE = 'shadowed module'\n")
+        write(root / f"native{EXTENSION}")
+        write(root / "native.py", "VALUE = 'shadowed source'\n")
+        write(root / "namespace/child.py", "VALUE = 'namespace'\n")
+        write(root / "namespace/data/readme.txt")
+        write(root / "__init__.py")
+        write(root / "__pycache__/stale.cpython-313.pyc")
+        write(root / "site-packages/nested.py")
+        write(root / "alpha-1.0.dist-info/METADATA")
+
+        first = self.tmp / "first.idx"
+        pack(self.tmp, "site", first)
+        data = first.read_bytes()
+        pack(self.tmp, "site", first)
+        self.assertEqual(data, first.read_bytes())
+
+        index = nix_importer.Index(str(first))
+        self.assertEqual((index.prefix, index.directory, index.files), (str(self.tmp), "site", []))
+        found = entries(index)
+        self.assertEqual(
+            {key: suffix for key, (suffix, _) in found.items()},
+            {
+                "alpha": ".py",
+                "broken": ".py",
+                "native": EXTENSION,
+                "package": "/__init__.py",
+                "namespace/child": ".py",
+            },
+        )
+        self.assertEqual(sorted(index.trees), ["", "alpha-1.0.dist-info", "namespace", "package"])
+        self.assertEqual(index.tree("namespace")[0], {"namespace", "namespace/data"})
+        self.assertIsNone(found["broken"][1])
+        self.assertIsNone(found["native"][1])
+        self.assertEqual(value(index, "alpha"), 42)
+        self.assertEqual(value(index, "package"), "package")
+        self.assertEqual(marshal.loads(index.read(*found["alpha"][1])).co_filename, str(root / "alpha.py"))
+
+    def test_missing_directory_gives_an_empty_index(self):
+        output = self.tmp / "empty.idx"
+        pack(self.tmp, "absent", output)
+        index = nix_importer.Index(str(output))
+        self.assertEqual((entries(index), list(index.trees)), ({}, [""]))
+
+    def test_symlinks_are_followed_but_cycles_are_not(self):
+        root = self.tmp / "site"
+        write(root / "pkg/sub/module.py", "VALUE = 1\n")
+        (root / "pkg/alias").symlink_to(root / "pkg/sub")
+        (root / "pkg/loop").symlink_to(root)
+        output = self.tmp / "loop.idx"
+        pack(self.tmp, "site", output)
+        index = nix_importer.Index(str(output))
+        self.assertEqual(set(entries(index)), {"pkg/sub/module", "pkg/alias/module"})
+        self.assertEqual(index.tree("pkg")[0], {"pkg", "pkg/sub", "pkg/alias"})
+
+    def test_bytecode_is_reused_by_resolved_source(self):
+        one, two, final = self.tmp / "one", self.tmp / "two", self.tmp / "final"
+        write(one / "winner.py", "VALUE = 'one'\n")
+        write(one / "only_cached.py", "VALUE = 'not selected'\n")
+        write(one / "namespace/one.py", "VALUE = 'one'\n")
+        write(two / "winner.py", "VALUE = 'two'\n")
+        write(two / "collision/__init__.py", "VALUE = 'package'\n")
+        write(two / "namespace/two.py", "VALUE = 'two'\n")
+        write(final / "uncached.py", "VALUE = 'compiled'\n")
+        (final / "winner.py").symlink_to(two / "winner.py")
+        (final / "renamed.py").symlink_to(two / "winner.py")
+        (final / "collision").symlink_to(two / "collision")
+        (final / "namespace").mkdir()
+        (final / "namespace/one.py").symlink_to(one / "namespace/one.py")
+        (final / "namespace/two.py").symlink_to(two / "namespace/two.py")
+
+        one_index, two_index = self.tmp / "one.idx", self.tmp / "two.idx"
+        pack(self.tmp, "one", one_index)
+        pack(self.tmp, "two", two_index)
+        output = self.tmp / "final.idx"
+        completed = pack(self.tmp, "final", output, reuse=[one_index, one_index, two_index])
+        self.assertIn("6 modules, 1 compiled, 5 reused", completed.stderr)
+
+        index = nix_importer.Index(str(output))
+        self.assertEqual(index.files, [str(two_index), str(one_index)])
+        self.assertEqual(
+            {key: value(index, key) for key in entries(index)},
+            {
+                "collision": "package",
+                "namespace/one": "one",
+                "namespace/two": "two",
+                "renamed": "two",
+                "uncached": "compiled",
+                "winner": "two",
+            },
+        )
+        two_winner = entries(nix_importer.Index(str(two_index)))["winner"][1]
+        self.assertEqual(entries(index)["winner"][1], (0,) + two_winner[1:])
+
+        (final / "winner.py").unlink()
+        (final / "winner.py").symlink_to(one / "winner.py")
+        completed = pack(self.tmp, "final", output, reuse=[one_index, two_index])
+        self.assertIn("1 compiled, 5 reused", completed.stderr)
+        self.assertEqual(value(nix_importer.Index(str(output)), "winner"), "one")
+
+    def test_index_for_another_python_is_rejected(self):
+        write(self.tmp / "site/module.py", "VALUE = 1\n")
+        index = self.tmp / "site.idx"
+        pack(self.tmp, "site", index)
+        data = bytearray(index.read_bytes())
+        magic = importlib.util.MAGIC_NUMBER
+        data[data.rfind(magic) : data.rfind(magic) + 4] = bytes(b ^ 0xFF for b in magic)
+        index.write_bytes(data)
+        with self.assertRaisesRegex(AssertionError, "another Python"):
+            pack(self.tmp, "site", self.tmp / "out.idx", reuse=[index])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

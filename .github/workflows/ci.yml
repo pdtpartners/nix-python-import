@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-nix
+      - name: Evaluate flake
+        run: nix flake check --no-build
+      - name: Evaluate default.nix
+        run: >-
+          nix eval --impure --raw --expr '
+            let project = import ./.;
+            in
+            assert builtins.attrNames project == [ "forPython" "overlay" ];
+            assert builtins.isFunction project.forPython;
+            assert builtins.isFunction project.overlay;
+            "ok"
+          '
+
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-nix
+      - name: Unit tests, API and activation checks
+        run: >-
+          nix build -L
+          .#checks.x86_64-linux.unit-tests
+          .#checks.x86_64-linux.overlay-api
+          .#checks.x86_64-linux.library-api
+          .#checks.x86_64-linux.cross-api
+          .#checks.x86_64-linux.generic-importers
+          .#checks.x86_64-linux.activation
+
+  stacks:
+    runs-on: ubuntu-latest
+    needs: checks
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-nix
+      - name: Scientific stacks
+        run: >-
+          nix build -L
+          .#checks.x86_64-linux.scientific-stack
+          .#checks.x86_64-linux.torch-stack

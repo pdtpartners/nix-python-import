@@ -1,0 +1,66 @@
+{
+  nixpkgs,
+  overlay,
+  pkgs,
+  python,
+  system,
+}:
+let
+  project = import ../..;
+  upstreamPkgs = nixpkgs.legacyPackages.${system};
+
+  # Import real packages from an indexed environment of them.
+  stack =
+    name: packages: modules:
+    pkgs.runCommand "nix-python-import-${name}-check" { } ''
+      ${python.withPackagesIndexed packages}/bin/python ${../stack.py} ${toString modules}
+      mkdir "$out"
+    '';
+in
+{
+  library-api = import ./library-api.nix {
+    pkgs = upstreamPkgs;
+    inherit (project) forPython;
+  };
+
+  cross-api = import ./cross-api.nix {
+    inherit nixpkgs overlay system;
+    inherit (project) forPython;
+  };
+
+  generic-importers = import ./generic-importers.nix { inherit pkgs; };
+
+  overlay-api = import ./overlay-api.nix { inherit pkgs upstreamPkgs; };
+
+  activation = import ./activation.nix { inherit pkgs python; };
+
+  unit-tests = import ./unit-tests.nix { inherit pkgs python; };
+
+  scientific-stack =
+    stack "scientific"
+      (ps: [
+        ps.numpy
+        ps.scipy
+        ps.scikit-learn
+        ps.pandas
+      ])
+      [
+        "numpy"
+        "scipy"
+        "pandas"
+        "sklearn"
+      ];
+}
+// pkgs.lib.optionalAttrs (system == "x86_64-linux") {
+  torch-stack =
+    stack "torch"
+      (ps: [
+        ps.torch
+        ps.torchvision
+        ps.numpy
+      ])
+      [
+        "torch"
+        "torchvision"
+      ];
+}
