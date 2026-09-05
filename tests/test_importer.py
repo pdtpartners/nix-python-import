@@ -178,17 +178,18 @@ class ImporterTests(unittest.TestCase):
         # files in an index cannot change, files elsewhere are still checked.
         self.run_indexed(
             f"""
-            import inspect, linecache, os, fixture.child, runtime
+            import inspect, linecache, os, fixture.child, namespace.mutable
             first = inspect.getsourcelines(fixture.child.compute)
             spy(os, "stat", prefix={str(self.site)!r})
             assert inspect.getsourcelines(fixture.child.compute) == first
             linecache.checkcache()
             assert not touched, touched
-            assert inspect.getsource(runtime) == "SOURCE = 'index'\\n"
-            with open(runtime.__file__.replace({str(self.site)!r}, {str(self.override)!r}), "w") as handle:
-                handle.write("SOURCE = 'changed'\\n")
-            import importlib; importlib.invalidate_caches()
-            """
+            assert inspect.getsource(namespace.mutable) == "VALUE = 'mutable'\\n"
+            with open(namespace.mutable.__file__, "w") as handle:
+                handle.write("VALUE = 'changed'\\n")
+            assert inspect.getsource(namespace.mutable) == "VALUE = 'changed'\\n"
+            """,
+            path=[self.site, self.other, self.override],
         )
 
     def test_namespace_portions_merge_across_indexes_and_pythonpath(self):
@@ -355,8 +356,12 @@ class ImporterTests(unittest.TestCase):
             except FileNotFoundError:
                 pass
             assert [hook for hook in sys.path_hooks if type(hook).__name__ == "Index"] == hooks
-            import fixture
+            import fixture, linecache, os
             assert importlib.reload(fixture).VALUE == "indexed package"
+            spy(os, "stat", "lstat", prefix={str(self.site)!r})
+            assert os.path.exists(fixture.__file__) and os.path.realpath(fixture.__file__) == fixture.__file__
+            linecache.checkcache()
+            assert not touched, touched
             """
         )
 

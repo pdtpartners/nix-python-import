@@ -1,7 +1,8 @@
-# Decorate one interpreter with withPackagesIndexed. Indexes are built by
-# running the interpreter, so it must be a native CPython 3.
+# Decorate one interpreter with buildEnvIndexed and withPackagesIndexed.
+# Indexes are built by running the interpreter, so it must be a native
+# CPython 3.
 #
-# withPackagesIndexed is a passthru attribute next to withPackages.
+# Both are passthru attributes next to buildEnv and withPackages.
 # mkDerivation excludes passthru from the derivation, so every store path is
 # unchanged, and passthru survives both toPythonModule, which threads the
 # interpreter into its package set as ps.python, and interpreter overrides,
@@ -19,13 +20,19 @@ if !(pkgs.lib.isDerivation python) || python ? withPackagesIndexed || !supported
   python
 else
   python.overrideAttrs (
-    finalAttrs: prevAttrs: {
+    finalAttrs: prevAttrs:
+    let
+      indexed = import ./indexed-env.nix {
+        inherit pkgs;
+        python = finalAttrs.finalPackage;
+        inherit (prevAttrs.passthru) buildEnv;
+      };
+    in
+    {
       passthru = prevAttrs.passthru // {
-        withPackagesIndexed = import ./indexed-env.nix {
-          inherit pkgs;
-          python = finalAttrs.finalPackage;
-          inherit (prevAttrs.passthru) buildEnv;
-        };
+        buildEnvIndexed = indexed;
+        withPackagesIndexed =
+          packages: indexed.override { extraLibs = packages finalAttrs.finalPackage.pkgs; };
       };
     }
   )

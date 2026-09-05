@@ -71,8 +71,35 @@ For flake consumers, the same are exposed as the following outputs:
 - `nix-python-import.overlays.default`
 - `nix-python-import.lib.forPython`
 
-The overlay changes no store paths: `withPackagesIndexed` is added beside
-`withPackages` as a passthru attribute, so nothing downstream rebuilds.
+The overlay changes no store paths: `withPackagesIndexed` and
+`buildEnvIndexed` are added beside `withPackages` and `buildEnv` as passthru
+attributes, so nothing downstream rebuilds.
+
+### Indexing every environment
+
+A second overlay, `npi.overlayEverywhere` or the flake output
+`overlays.everywhere`, goes further: for every interpreter, `withPackages`
+and `buildEnv` themselves build indexed environments, so every Python
+environment in the package set is indexed, with no opt-out:
+
+```nix
+let
+  npi = import /path/to/nix-python-import;
+  pkgs = import <nixpkgs> {
+    overlays = [ npi.overlayEverywhere ];
+  };
+in
+pkgs.python3.withPackages (ps: [ ps.numpy ])
+```
+
+Unlike the default overlay, this changes the store path of every Python
+environment, and so of everything built with one. Hundreds of nixpkgs
+packages build with a `withPackages` environment, `gobject-introspection`
+among them, so much of nixpkgs that involves Python rebuilds from source
+instead of coming from the binary cache; use it with a binary cache of your
+own. Interpreters and Python packages keep their store paths, and
+interpreters that cannot build indexes, such as cross-compiled ones, keep
+their standard environments.
 
 ## Import behavior
 
@@ -169,7 +196,8 @@ python3 -m unittest discover --verbose --start-directory tests
 ```
 
 `nix flake check` runs the unit tests and the checks in `tests/nix`, which
-cover activation, the overlay and library API, and real scientific stacks.
+cover activation, the overlay and library API, the everywhere overlay, and
+real scientific stacks.
 
 ## License
 

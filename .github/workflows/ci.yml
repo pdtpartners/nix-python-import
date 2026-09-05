@@ -19,9 +19,10 @@ jobs:
           nix eval --impure --raw --expr '
             let project = import ./.;
             in
-            assert builtins.attrNames project == [ "forPython" "overlay" ];
+            assert builtins.attrNames project == [ "forPython" "overlay" "overlayEverywhere" ];
             assert builtins.isFunction project.forPython;
             assert builtins.isFunction project.overlay;
+            assert builtins.isFunction project.overlayEverywhere;
             "ok"
           '
 
@@ -37,6 +38,7 @@ jobs:
           .#checks.x86_64-linux.overlay-api
           .#checks.x86_64-linux.library-api
           .#checks.x86_64-linux.cross-api
+          .#checks.x86_64-linux.everywhere
           .#checks.x86_64-linux.generic-importers
           .#checks.x86_64-linux.activation
 

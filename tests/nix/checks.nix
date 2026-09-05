@@ -28,6 +28,11 @@ in
     inherit (project) forPython;
   };
 
+  everywhere = import ./everywhere.nix {
+    inherit nixpkgs system upstreamPkgs;
+    inherit (project) overlayEverywhere;
+  };
+
   generic-importers = import ./generic-importers.nix { inherit pkgs; };
 
   overlay-api = import ./overlay-api.nix { inherit pkgs upstreamPkgs; };

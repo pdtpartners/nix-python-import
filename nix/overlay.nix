@@ -1,8 +1,8 @@
 final: prev:
 
-# Add withPackagesIndexed to each interpreter's passthru (see
-# for-python.nix). mkDerivation excludes passthru from the derivation, so
-# the overlay cannot change any store path and nothing downstream rebuilds.
+# Add buildEnvIndexed and withPackagesIndexed to each interpreter's passthru
+# (see for-python.nix). mkDerivation excludes passthru from the derivation,
+# so the overlay cannot change any store path and nothing downstream rebuilds.
 #
 # Only pythonInterpreters is overridden. Nixpkgs defines the top-level
 # interpreter attributes (python3, python312, ...) by inheriting from the

@@ -23,6 +23,7 @@
     {
       lib.forPython = project.forPython;
       overlays.default = project.overlay;
+      overlays.everywhere = project.overlayEverywhere;
 
       packages = forAllSystems (outputs: outputs.packages);
       apps = forAllSystems (outputs: outputs.apps);

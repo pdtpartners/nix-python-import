@@ -218,28 +218,19 @@ class Metadata:
 
 
 # install replaces os.path.exists, os.path.realpath, linecache.checkcache and
-# PathFinder.find_distributions with the functions below, which fall back to
-# the originals kept here.
-original = {}
+# PathFinder.find_distributions with these, which answer for found files and
+# indexed directories and otherwise fall back to the original, bound as a
+# default when each is defined so that a reload of this module leaves earlier
+# replacements working.
+def exists(path, original=os.path.exists):
+    return path in found or original(path)
 
 
-def exists(path):
-    return path in found or original["exists"](path)
+def realpath(path, original=os.path.realpath, **kwargs):
+    return found.get(path) or original(path, **kwargs)
 
 
-def realpath(path, **kwargs):
-    return found.get(path) or original["realpath"](path, **kwargs)
-
-
-def checkcache(filename=None):
-    import linecache
-
-    for filename in list(linecache.cache) if filename is None else [filename]:
-        if filename not in found:
-            original["checkcache"](filename)
-
-
-def find_distributions(context=None):
+def find_distributions(context=None, original=external.PathFinder.find_distributions):
     """PathFinder.find_distributions, reading indexed directories from their indexes."""
     from importlib import metadata
 
@@ -252,7 +243,7 @@ def find_distributions(context=None):
             yield from indexes[path].distributions(path, context.name)
         else:
             single = metadata.DistributionFinder.Context(name=context.name, path=[path])
-            yield from original["find_distributions"](single)
+            yield from original(single)
 
 
 def install(*files):
@@ -281,14 +272,13 @@ def install(*files):
                     found[file] = index.real(file[len(root) + 1 :])
     import linecache  # only now, so that it too is served from an index
 
-    for owner, function in (
-        (os.path, exists),
-        (os.path, realpath),
-        (linecache, checkcache),
-        (external.PathFinder, find_distributions),
-    ):
-        original.setdefault(function.__name__, getattr(owner, function.__name__))
-        setattr(owner, function.__name__, function)
+    def checkcache(filename=None, original=linecache.checkcache):
+        for filename in list(linecache.cache) if filename is None else [filename]:
+            if filename not in found:
+                original(filename)
+
+    os.path.exists, os.path.realpath, linecache.checkcache = exists, realpath, checkcache
+    external.PathFinder.find_distributions = staticmethod(find_distributions)
 
 
 def walk(root):
