@@ -1,4 +1,4 @@
-"""The packer records what FileFinder would find and copies bytecode."""
+"""The packer records every module file and directory and copies bytecode."""
 
 import importlib.machinery
 import importlib.util
@@ -34,7 +34,7 @@ class PackTests(unittest.TestCase):
         self.tmp = Path(self.temporary.name).resolve()
         self.addCleanup(self.temporary.cleanup)
 
-    def test_records_what_file_finder_would_find(self):
+    def test_records_every_module_file_and_directory(self):
         root = self.tmp / "site"
         write(root / "alpha.py", "VALUE = 42\n")
         write(root / "broken.py", "def broken(:\n")
@@ -62,10 +62,12 @@ class PackTests(unittest.TestCase):
         self.assertEqual(
             {key: suffix for key, (suffix, _) in found.items()},
             {
+                "__init__": ".py",
                 "alpha": ".py",
                 "broken": ".py",
                 "native": EXTENSION,
-                "package": "/__init__.py",
+                "package": ".py",
+                "package/__init__": ".py",
                 "namespace/child": ".py",
             },
         )
@@ -81,7 +83,8 @@ class PackTests(unittest.TestCase):
         self.assertIsNone(found["broken"][1])
         self.assertIsNone(found["native"][1])
         self.assertEqual(value(index, "alpha"), 42)
-        self.assertEqual(value(index, "package"), "package")
+        self.assertEqual(value(index, "package"), "shadowed module")
+        self.assertEqual(value(index, "package/__init__"), "package")
         self.assertEqual(marshal.loads(index.read(*found["alpha"][1])).co_filename, str(root / "alpha.py"))
 
     def test_missing_directory_gives_an_empty_index(self):
@@ -130,7 +133,7 @@ class PackTests(unittest.TestCase):
         self.assertEqual(
             {key: value(index, key) for key in entries(index)},
             {
-                "collision": "package",
+                "collision/__init__": "package",
                 "namespace/one": "one",
                 "namespace/two": "two",
                 "renamed": "two",

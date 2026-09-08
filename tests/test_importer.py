@@ -31,6 +31,13 @@ class ImporterTests(unittest.TestCase):
             ''',
         )
         write(cls.site / "fixture/data/payload.txt", "resource payload\n")
+        write(cls.site / "__init__.py", "VALUE = 'top-level __init__'\n")
+        # A module shadowed by a package of its name, and one hiding a
+        # directory of its name that is no package.
+        write(cls.site / "shadowed.py", "VALUE = 'module'\n")
+        write(cls.site / "shadowed/__init__.py", "VALUE = 'package'\n")
+        write(cls.site / "portion.py", "VALUE = 'module'\n")
+        write(cls.site / "portion/leaf.py", "VALUE = 'leaf'\n")
         write(
             cls.site / "fixture-1.2.3.dist-info/METADATA",
             "Metadata-Version: 2.1\nName: fixture\nVersion: 1.2.3\n",
@@ -64,6 +71,10 @@ class ImporterTests(unittest.TestCase):
         cls.extension = cls.site / extension.name
         shutil.copy2(extension, cls.extension)
         shutil.copy2(extension, cls.override / extension.name)
+        # A package whose __init__ is an extension module.
+        cls.extension_init = cls.site / "extpkg" / ("__init__" + extension.name.removeprefix("_csv"))
+        cls.extension_init.parent.mkdir()
+        shutil.copy2(extension, cls.extension_init)
         cls.zip = cls.tmp / "override.zip"
         with zipfile.ZipFile(cls.zip, "w") as archive:
             archive.writestr("zipped.py", "SOURCE = 'zip'\n")
@@ -97,6 +108,36 @@ class ImporterTests(unittest.TestCase):
             assert "predictable" in inspect.getsource(child.compute)
             assert [m.name for m in pkgutil.iter_modules(fixture.__path__)] == ["child"]
             assert ("fixture", True) in [(m.name, m.ispkg) for m in pkgutil.iter_modules([{str(self.site)!r}])]
+            """
+        )
+
+    def test_init_is_a_module_in_its_own_right(self):
+        # As in CPython, pkg.__init__ is a module of its own sharing the
+        # package's file, and an __init__ at the root is the module __init__.
+        self.run_indexed(
+            f"""
+            import importlib.machinery, importlib.util, sys, nix_importer
+            import fixture, fixture.__init__, __init__
+            init = sys.modules["fixture.__init__"]
+            assert init is not fixture and init.VALUE == fixture.VALUE
+            assert init.__file__ == fixture.__file__ and not hasattr(init, "__path__")
+            assert isinstance(init.__loader__, nix_importer.Loader)
+            assert __init__.VALUE == "top-level __init__" and __init__.__file__ == {str(self.site / "__init__.py")!r}
+            assert isinstance(__init__.__loader__, nix_importer.Loader)
+            # An extension __init__, which its loader alone would call a package.
+            assert importlib.util.find_spec("extpkg").submodule_search_locations == [{str(self.site / "extpkg")!r}]
+            spec = importlib.machinery.PathFinder.find_spec("extpkg.__init__", [{str(self.site / "extpkg")!r}])
+            assert spec.origin == {str(self.extension_init)!r} and spec.submodule_search_locations is None, spec
+            """
+        )
+
+    def test_packages_precede_modules_which_precede_namespace_portions(self):
+        # FileFinder's order between a directory and a file of one name.
+        self.run_indexed(
+            f"""
+            import shadowed, portion
+            assert shadowed.VALUE == "package" and list(shadowed.__path__) == [{str(self.site / "shadowed")!r}]
+            assert portion.VALUE == "module" and not hasattr(portion, "__path__")
             """
         )
 

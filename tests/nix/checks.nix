@@ -48,12 +48,15 @@ in
         ps.scipy
         ps.scikit-learn
         ps.pandas
+        ps.statsmodels
       ])
       [
         "numpy"
         "scipy"
         "pandas"
         "sklearn"
+        # Imports its package's __init__ as the module statsmodels.__init__.
+        "statsmodels.api"
       ];
 }
 // pkgs.lib.optionalAttrs (system == "x86_64-linux") {

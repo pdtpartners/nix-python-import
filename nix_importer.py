@@ -19,9 +19,10 @@ metadata files, then the marshalled metadata `(magic, prefix, directory,
 trees)`, then the metadata's length in four little-endian bytes. `trees`
 maps each top-level directory, and "" for the top-level files, to
 marshalled `(dirs, modules, links, texts)`: the directories under it; its
-modules keyed by path without suffix, each as `(suffix, bytecode)` where
-`bytecode` is `(offset, length)` in this file, or None for a module Python
-loads on its own, such as an extension or source that did not compile; the
+modules, `__init__` among them, keyed by path without suffix, each as
+`(suffix, bytecode)` where `bytecode` is `(offset, length)` in this file, or
+None for a module Python loads on its own, such as an extension or source
+that did not compile; a package is a directory with an `__init__` module; the
 symlinks among those directories and modules, keyed by path, as their real
 paths, with "" for the indexed directory itself in tree ""; and, for a
 `.dist-info` or `.egg-info` directory, its files keyed by relative path as
@@ -157,17 +158,27 @@ class Finder(external.FileFinder):
         if self.subdir:
             key = f"{self.subdir}/{key}"
         dirs, modules = self.index.tree(key)[:2]
-        if key in modules:
-            suffix, bytecode = modules[key]
-            location = f"{self.root}/{key}{suffix}"
-            found[location] = self.index.real(key + suffix)
-            loader = Loader(fullname, location, self.index, bytecode) if bytecode else None
-            return external.spec_from_file_location(fullname, location, loader=loader)
-        if key in dirs:
+        # In FileFinder's order: a directory with an __init__ module is a
+        # package, ahead of a module of the same name, and a directory
+        # without one is a namespace portion, behind it. __init__ is
+        # otherwise a module like any other, so pkg.__init__ imports as one.
+        if key in dirs and f"{key}/__init__" in modules:
+            key, search = f"{key}/__init__", [f"{self.root}/{key}"]
+        elif key in modules:
+            search = None
+        elif key in dirs:
             spec = bootstrap.ModuleSpec(fullname, None, is_package=True)
             spec.submodule_search_locations = [f"{self.root}/{key}"]
             return spec
-        return None
+        else:
+            return None
+        suffix, bytecode = modules[key]
+        location = f"{self.root}/{key}{suffix}"
+        found[location] = self.index.real(key + suffix)
+        loader = Loader(fullname, location, self.index, bytecode) if bytecode else None
+        return external.spec_from_file_location(
+            fullname, location, loader=loader, submodule_search_locations=search
+        )
 
 
 class Loader(external.SourceFileLoader):
@@ -299,7 +310,12 @@ def walk(root):
 
 
 def scan(root):
-    """The directories under root, each module's suffix, and the files of metadata directories."""
+    """The directories under root, each module's suffix, and the files of metadata directories.
+
+    Every file with a module suffix is a module, `__init__` included, keyed
+    by its path without the suffix. Which directories are packages is left
+    to Finder, as FileFinder leaves it to find_spec.
+    """
     dirs = []
     modules = {}
     metadata = {}
@@ -313,14 +329,10 @@ def scan(root):
             suffix = next((s for s in SUFFIXES if name.endswith(s)), None)
             if suffix is None:
                 continue
-            stem = name[: -len(suffix)]
-            init = stem == "__init__"
-            if init and not subdir:
-                continue
-            key = subdir if init else os.path.join(subdir, stem)
-            rank = (not init, SUFFIXES.index(suffix))
+            key = os.path.join(subdir, name[: -len(suffix)])
+            rank = SUFFIXES.index(suffix)
             if key not in modules or rank < modules[key][0]:
-                modules[key] = (rank, "/" + name if init else suffix)
+                modules[key] = (rank, suffix)
     return sorted(dirs), {key: modules[key][1] for key in sorted(modules)}, metadata
 
 
