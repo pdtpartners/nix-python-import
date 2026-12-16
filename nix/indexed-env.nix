@@ -50,7 +50,11 @@ lib.makeOverridable (
         cp ${stdlib} "${site}/nix_importer_stdlib.idx"
         ${python.interpreter} ${../nix_importer.py} "$out" ${python.sitePackages} \
           "${site}/nix_importer.idx" ${toString indexes}
-        echo "import nix_importer; nix_importer.install('${site}/nix_importer_stdlib.idx', '${site}/nix_importer.idx')" \
+        # site runs the .pth file with sitedir naming the site-packages it
+        # found it in, as Python spells it on sys.path: a symlinked profile
+        # names its own. Naming the indexes by it serves the environment
+        # under that spelling, and only this environment.
+        echo "import nix_importer; nix_importer.install(sitedir + '/nix_importer_stdlib.idx', sitedir + '/nix_importer.idx')" \
           > "${site}/00-nix-python-import.pth"
       '';
     }

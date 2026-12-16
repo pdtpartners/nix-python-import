@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 IMPORTER = ROOT / "nix_importer.py"
 TIMEOUT = 120
 INHERITED = (
+    "NIX_PYTHON_IMPORT",
     "NIX_PYTHONPATH",
     "PYTHONHOME",
     "PYTHONNOUSERSITE",
@@ -18,6 +19,8 @@ INHERITED = (
     "PYTHONSAFEPATH",
     "PYTHONUSERBASE",
 )
+# The .pth file of an indexed environment, as nix/indexed-env.nix writes it.
+PTH = "import nix_importer; nix_importer.install({indexes})\n"
 # Tests import nix_importer from the source tree.
 sys.path.insert(0, str(ROOT))
 

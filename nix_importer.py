@@ -30,9 +30,11 @@ paths, with "" for the indexed directory itself in tree ""; and, for a
 
 Activate indexes with `install(...)`, normally from a `.pth` file in the
 environment's site-packages. Each index is served at its recorded
-`prefix/directory` and at the same directory under the environment this
-module was imported from, so a symlinked profile of an environment works
-unchanged. Besides imports, `install` makes `os.path.exists`,
+`prefix/directory` and, if it is installed from an environment's
+site-packages, at the same directory under that environment as it was
+named, so a symlinked profile of an environment works unchanged and several
+environments can be active in one process. Setting `NIX_PYTHON_IMPORT=0`
+makes `install` do nothing. Besides imports, `install` makes `os.path.exists`,
 `os.path.realpath` and `linecache.checkcache` answer from memory for the
 module files an index has found, and `importlib.metadata` read the
 distributions of indexed directories from the index.
@@ -61,9 +63,8 @@ SKIP = {"__pycache__", "site-packages"}
 SITE = "{}/python{}.{}{}/site-packages".format(
     sys.platlibdir, *sys.version_info[:2], sys.abiflags
 )
-# The prefix of the environment this module was imported from, if any.
-here = os.path.dirname(__file__)
-PREFIX = here[: -len(SITE) - 1] if here.endswith("/" + SITE) else None
+# Set to "0", install does nothing: Python imports as it would without indexes.
+SWITCH = "NIX_PYTHON_IMPORT"
 # The real path of every module file an index has found, by the path Python
 # knows it under. Such files never change, so this answers os.path.exists,
 # os.path.realpath and linecache.checkcache for them without a syscall.
@@ -74,7 +75,11 @@ class Index:
     """The modules under one directory, where their bytecode and real paths are, and its metadata.
 
     Installed in sys.path_hooks, it serves that directory and its
-    subdirectories, at the recorded prefix and at the environment's.
+    subdirectories at the recorded prefix and, for an index file in the
+    site-packages of an environment, under that environment as the file
+    was named. An environment's .pth file names its indexes by the
+    site-packages Python found it in, so a symlinked profile is served under
+    the profile, and each environment in a process under its own prefix only.
     """
 
     def __init__(self, file):
@@ -89,8 +94,9 @@ class Index:
             raise ImportError(f"{file} holds bytecode for another Python")
         self.file = file
         self.roots = {f"{self.prefix}/{self.directory}"}
-        if PREFIX:
-            self.roots.add(f"{PREFIX}/{self.directory}")
+        site = os.path.dirname(file)
+        if site.endswith("/" + SITE):
+            self.roots.add(f"{site[: -len(SITE) - 1]}/{self.directory}")
 
     def __call__(self, path):
         for root in self.roots:
@@ -260,10 +266,11 @@ def find_distributions(context=None, original=external.PathFinder.find_distribut
 def install(*files):
     """Serve imports, paths and metadata from these indexes; installing again is a no-op.
 
-    Indexes hold bytecode for optimization level 0 only, so nothing is
-    installed under -O. Every index is opened before any is installed.
+    Nothing is installed when NIX_PYTHON_IMPORT is 0, the off switch, nor
+    under -O, as indexes hold bytecode for optimization level 0 only. Every
+    index is opened before any is installed.
     """
-    if sys.flags.optimize:
+    if os.environ.get(SWITCH) == "0" or sys.flags.optimize:
         return
     installed = {getattr(hook, "file", None) for hook in sys.path_hooks}
     indexes = [Index(file) for file in files if file not in installed]

@@ -147,6 +147,15 @@ do not enable it. Indexes hold bytecode for optimization level 0 only, so
 shadow standard library modules through `ignoreCollisions` are not
 supported.
 
+Several indexed environments can be active in one process, such as a
+second environment's site-packages added through `NIX_PYTHONPATH` or
+`site.addsitedir`: each serves its own directories and leaves the others to
+theirs.
+
+To run an indexed environment without the importer, for example to rule it
+out while debugging, set `NIX_PYTHON_IMPORT=0`. Python then imports exactly
+as it would from the same environment built with `withPackages`.
+
 ## How it works
 
 An index describes one directory: the modules found under it and where
@@ -169,9 +178,12 @@ it covers and serves `find_spec` from memory. Bytecode is read zero-copy from
 the memory-mapped index files.
 
 Indexes record absolute store paths, and are also served at the same
-relative paths under whichever prefix the importer was imported from. That
-is what makes a symlinked profile or `nix build` result of an environment
-work: Python sees the symlink spelling everywhere, and so does the index.
+relative paths under the environment whose site-packages the `.pth` file
+was found in, as Python spells it. That is what makes a symlinked profile
+or `nix build` result of an environment work: Python sees the symlink
+spelling everywhere, and so does the index. Because each environment's
+indexes are bound to its own prefix only, a second environment in the same
+process never claims the first one's directories.
 
 Path hooks were chosen over a `sys.meta_path` finder so that Python's own
 rules stay in charge: built-in and frozen modules first, `sys.path` order

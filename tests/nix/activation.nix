@@ -35,6 +35,14 @@ let
       echo 'VALUE = "post-build"' > "$out/${python.sitePackages}/activation_post_build.py"
     '';
   };
+
+  second = python.withPackagesIndexed (_: [
+    (python.pkgs.toPythonModule (
+      pkgs.writeTextDir "${python.sitePackages}/activation_second.py" ''
+        VALUE = "second"
+      ''
+    ))
+  ]);
 in
 pkgs.runCommand "nix-python-import-activation-check" { } ''
   # PYTHONPATH keeps priority. The fixture, imported by its own .pth file
@@ -51,9 +59,11 @@ pkgs.runCommand "nix-python-import-activation-check" { } ''
   # A symlinked profile serves the standard library and packages under its own prefix.
   ln -s ${indexed} "$TMPDIR/profile"
   "$TMPDIR/profile/bin/python" -c '
-  import os, linecache, nix_importer, activation_fixture
+  import os, sys, linecache, nix_importer, activation_fixture
   profile = os.environ["TMPDIR"] + "/profile"
-  assert nix_importer.PREFIX == profile, nix_importer.PREFIX
+  assert {profile + "/${python.sitePackages}", "${indexed}/${python.sitePackages}"} in (
+      hook.roots for hook in sys.path_hooks if isinstance(hook, nix_importer.Index)
+  )
   assert isinstance(linecache.__loader__, nix_importer.Loader)
   assert linecache.__file__.startswith(profile + "/"), linecache.__file__
   assert isinstance(activation_fixture.__loader__, nix_importer.Loader)
@@ -61,5 +71,22 @@ pkgs.runCommand "nix-python-import-activation-check" { } ''
   '
 
   ${indexed}/bin/activation-console | grep -Fx "console ok"
+
+  # A second environment on NIX_PYTHONPATH serves its own modules, and
+  # leaves those of the first working.
+  NIX_PYTHONPATH=${second}/${python.sitePackages} "$TMPDIR/profile/bin/python" -c '
+  import sys, nix_importer, activation_fixture, activation_second
+  assert sum(isinstance(hook, nix_importer.Index) for hook in sys.path_hooks) == 4
+  assert isinstance(activation_fixture.__loader__, nix_importer.Loader)
+  assert isinstance(activation_second.__loader__, nix_importer.Loader)
+  assert activation_second.__file__.startswith("${second}/"), activation_second.__file__
+  '
+
+  # NIX_PYTHON_IMPORT=0 turns the importer off.
+  NIX_PYTHON_IMPORT=0 ${indexed}/bin/python -c '
+  import sys, activation_fixture
+  assert not any(type(hook).__module__ == "nix_importer" for hook in sys.path_hooks)
+  assert type(activation_fixture.__loader__).__module__ != "nix_importer"
+  '
   mkdir "$out"
 ''
