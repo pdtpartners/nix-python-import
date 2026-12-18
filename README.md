@@ -174,6 +174,14 @@ extensions directly from disk. We also leave it up to Python to load
 any source file that failed to compile at build time, so you get the
 `SyntaxError` when you try to import it.
 
+You can even use several indexed environments in the same process.
+If you add another environment's `site-packages` through `NIX_PYTHONPATH`
+or `site.addsitedir()`, each index handles its own directories.
+
+If you're debugging an import and want to rule out the importer, set
+`NIX_PYTHON_IMPORT=0` before starting Python. That saves you having to
+rebuild the environment just to try the same command without the index.
+
 ### Limitations
 
 A `.pth` file loads the importer during `site` initialization, so
@@ -213,10 +221,11 @@ In our NumPy and SciPy environment, you can `import numpy` without having
 to unpack the list of modules in SciPy.
 
 Each index recognizes both the absolute store path it recorded at build
-time and the prefix Python used to load the importer. That's what makes
-a symlinked profile or a `nix build` result work. If Python sees a path
-through `./result`, the index recognizes it and preserves that spelling
-in module filenames.
+time and the prefix where Python found that environment's `.pth` file.
+If you run Python through a symlink such as `./result`, module filenames
+keep that prefix. And if you add a second environment, its indexes use
+its own prefix even though Python has already loaded the importer from
+the first one.
 
 ### After the import
 

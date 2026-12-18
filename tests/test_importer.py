@@ -8,7 +8,7 @@ import unittest
 import zipfile
 from pathlib import Path
 
-from support import IMPORTER, pack, run, write
+from support import IMPORTER, PTH, pack, run, write
 from nix_importer import SITE
 
 
@@ -404,28 +404,71 @@ class ImporterTests(unittest.TestCase):
             """
         )
 
-    def test_environment_prefix_is_bound_alongside_the_recorded_one(self):
-        # Build the index at the store path, then import through a profile
-        # symlink. Python should keep the profile path in __file__.
-        store = self.tmp / "store"
-        profile = self.tmp / "profile"
+    def environment(self, name, module):
+        """An indexed environment, laid out and activated as Nix builds it, and a symlinked profile of it.
+
+        Its site-packages holds the importer, its index and the .pth file
+        that installs it, and a module of the given name.
+        """
+        store = self.tmp / f"{name}-store"
+        profile = self.tmp / f"{name}-profile"
         site = store / SITE
-        write(site / "relocated.py", "VALUE = 'relocated'\n")
+        write(site / f"{module}.py", f"VALUE = {name!r}\n")
         (site / "nix_importer.py").symlink_to(IMPORTER)
+        write(site / "00-nix-python-import.pth", PTH.format(indexes="sitedir + '/nix_importer.idx'"))
+        pack(store, SITE, site / "nix_importer.idx")
         (profile / SITE).parent.mkdir(parents=True)
         (profile / SITE).symlink_to(site)
-        index = self.tmp / "store.idx"
-        pack(store, SITE, index)
+        return store, profile
+
+    def test_environment_is_served_under_the_spelling_its_index_is_found_by(self):
+        # A symlinked profile of an environment finds its .pth file, and so
+        # its index, under the profile; the index built at the store path
+        # serves both.
+        store, profile = self.environment("relocated", "relocated")
         run(
             f"""
-            import nix_importer, relocated
-            assert nix_importer.PREFIX == {str(profile)!r}, nix_importer.PREFIX
+            import site, sys, nix_importer
+            site.addsitedir({str(profile / SITE)!r})
+            import relocated
             assert relocated.__file__ == {str(profile / SITE / "relocated.py")!r}, relocated.__file__
             assert isinstance(relocated.__loader__, nix_importer.Loader)
+            [index] = [hook for hook in sys.path_hooks if isinstance(hook, nix_importer.Index)]
+            assert index.roots == {{{str(store / SITE)!r}, {str(profile / SITE)!r}}}, index.roots
             """,
-            indexes=[index],
-            path=[profile / SITE],
             importer=profile / SITE,
+        )
+
+    def test_environments_in_one_process_each_keep_their_own_modules(self):
+        # A second environment's site-packages, added as NIX_PYTHONPATH adds
+        # it, imports the importer the first already imported, but serves
+        # only its own directory.
+        _, first = self.environment("first", "from_first")
+        second, _ = self.environment("second", "from_second")
+        run(
+            f"""
+            import site, sys, nix_importer
+            site.addsitedir({str(first / SITE)!r})
+            site.addsitedir({str(second / SITE)!r})
+            assert sum(isinstance(hook, nix_importer.Index) for hook in sys.path_hooks) == 2
+            import from_first, from_second
+            assert from_first.__file__ == {str(first / SITE / "from_first.py")!r}, from_first.__file__
+            assert from_second.__file__ == {str(second / SITE / "from_second.py")!r}, from_second.__file__
+            for module in (from_first, from_second):
+                assert isinstance(module.__loader__, nix_importer.Loader), module
+            """,
+            importer=first / SITE,
+        )
+
+    def test_off_switch_runs_unindexed(self):
+        self.run_indexed(
+            """
+            import sys, fixture
+            assert fixture.VALUE == "indexed package"
+            assert not any(type(hook).__module__ == "nix_importer" for hook in sys.path_hooks)
+            assert type(fixture.__loader__).__module__ != "nix_importer"
+            """,
+            env={"NIX_PYTHON_IMPORT": "0"},
         )
 
 

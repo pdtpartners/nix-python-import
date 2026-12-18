@@ -51,9 +51,7 @@ SKIP = {"__pycache__", "site-packages"}
 SITE = "{}/python{}.{}{}/site-packages".format(
     sys.platlibdir, *sys.version_info[:2], sys.abiflags
 )
-# Keep the profile path if Python reached this file through a symlink.
-here = os.path.dirname(__file__)
-PREFIX = here[: -len(SITE) - 1] if here.endswith("/" + SITE) else None
+SWITCH = "NIX_PYTHON_IMPORT"
 # Map each module's __file__ to its real path. Both are stable in the store.
 found = {}
 
@@ -62,7 +60,7 @@ class Index:
     """A memory-mapped index that doubles as a sys.path_hooks entry.
 
     Accept paths under both the original store prefix and the prefix
-    Python used to import this module.
+    where Python found this environment's .pth file.
     """
 
     def __init__(self, file):
@@ -77,8 +75,9 @@ class Index:
             raise ImportError(f"{file} holds bytecode for another Python")
         self.file = file
         self.roots = {f"{self.prefix}/{self.directory}"}
-        if PREFIX:
-            self.roots.add(f"{PREFIX}/{self.directory}")
+        site = os.path.dirname(file)
+        if site.endswith("/" + SITE):
+            self.roots.add(f"{site[: -len(SITE) - 1]}/{self.directory}")
 
     def __call__(self, path):
         for root in self.roots:
@@ -242,10 +241,11 @@ def find_distributions(context=None, original=external.PathFinder.find_distribut
 def install(*files):
     """Register new indexes and cache module paths for os.path and linecache.
 
+    Set NIX_PYTHON_IMPORT=0 to disable the importer.
     Skip optimized runs because the index contains only level 0 bytecode.
     Open all new indexes before changing any hooks in case one fails to load.
     """
-    if sys.flags.optimize:
+    if os.environ.get(SWITCH) == "0" or sys.flags.optimize:
         return
     installed = {getattr(hook, "file", None) for hook in sys.path_hooks}
     indexes = [Index(file) for file in files if file not in installed]
