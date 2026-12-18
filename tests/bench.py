@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Generate the README benchmark table.
+"""Generate the README benchmark tables.
 
     bench.py STRACE STANDARD INDEXED
 
-Pass the paths to strace and the two Python interpreters. Run strace
-separately for each count so tracing doesn't affect the timings.
+Pass the paths to strace and the two Python interpreters. Measure elapsed
+time separately so tracing doesn't affect it.
 """
 
 import os
@@ -39,17 +39,24 @@ def wall_time(python, source):
 
 
 def syscalls(strace, python, source):
-    """Count system calls across all threads in one run."""
+    """Return call counts and total system time in milliseconds across all threads."""
     with tempfile.TemporaryDirectory() as directory:
         summary = Path(directory, "summary")
         subprocess.run(
-            [strace, "-qq", "-f", "-c", "-U", "calls,name", "-o", summary, "--", python, "-I", "-c", source],
+            [strace, "-qq", "-f", "-c", "-U", "calls,total-time,name", "-o", summary, "--", python, "-I", "-c", source],
             check=True,
             capture_output=True,
             env={**os.environ, "LC_ALL": "C"},
         )
-        total = [line for line in summary.read_text().splitlines() if line.strip().endswith("total")]
-        return int(total[-1].split()[0])
+        counts = {}
+        for line in summary.read_text().splitlines():
+            fields = line.split()
+            if len(fields) == 3 and fields[0].isdigit():
+                calls, seconds, name = fields
+                counts[name] = int(calls)
+                if name == "total":
+                    return counts, float(seconds) * 1000
+        raise ValueError("Missing total in strace summary")
 
 
 def store_paths(strace, python, source):
@@ -68,17 +75,44 @@ def store_paths(strace, python, source):
         return len(paths)
 
 
+def numpy_table(standard, indexed):
+    print("| Metric | Without index | With index | Reduction |")
+    print("| --- | ---: | ---: | ---: |")
+    for label, before in standard.items():
+        after = indexed[label]
+        reduction = f"{1 - after / before:.1%}" if before else "—"
+        if isinstance(before, int):
+            print(f"| {label} | {before:,} | {after:,} | {reduction} |")
+        else:
+            print(f"| {label} | {before:.2f} ms | {after:.2f} ms | {reduction} |")
+    print()
+
+
 def main(strace, *pythons):
-    print("| Workload | Standard | Indexed |")
-    print("| --- | --- | --- |", flush=True)
+    rows = []
+    numpy = []
     for label, source in WORKLOADS:
         cells = []
         for python in pythons:
-            cells.append(
-                f"{wall_time(python, source):.1f} ms, {syscalls(strace, python, source):,} syscalls, "
-                f"{store_paths(strace, python, source)} store paths"
-            )
-        print(f"| {label} | {' | '.join(cells)} |", flush=True)
+            elapsed = wall_time(python, source)
+            counts, system = syscalls(strace, python, source)
+            if source == "import numpy":
+                times = [system] + [syscalls(strace, python, source)[1] for _ in range(RUNS - 1)]
+                numpy.append({
+                    "Total syscalls": counts["total"],
+                    "`newfstatat`": counts.get("newfstatat", 0),
+                    "`openat`": counts.get("openat", 0),
+                    "Time in syscalls": statistics.median(times),
+                    "Elapsed time": elapsed,
+                })
+            paths = store_paths(strace, python, source)
+            cells.append(f"{elapsed:.1f} ms, {counts['total']:,} syscalls, {paths} store paths")
+        rows.append(f"| {label} | {' | '.join(cells)} |")
+
+    numpy_table(*numpy)
+    print("| Workload | Standard | Indexed |")
+    print("| --- | --- | --- |")
+    print(*rows, sep="\n")
 
 
 if __name__ == "__main__":

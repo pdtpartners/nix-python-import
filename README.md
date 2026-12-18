@@ -2,20 +2,38 @@
 
 [![ci][ci-badge]][ci]
 
-`nix-python-import` speeds up Python imports in Nix environments. Nix
-already knows which files are in the environment at build time. It can
-save Python thousands of filesystem calls by packing the module paths
-and bytecode into an index.
+`nix-python-import` cuts down on the filesystem calls Python makes when
+importing modules in Nix-built environments. We use it in production at PDT.
 
-In our Linux benchmark, indexing cut the number of system calls for
-`import numpy` from 3,374 to 755. Elapsed time fell from 70.3 ms to 64.1 ms.
-Running `python -c 'pass'` took an extra 0.6 ms.
+Here's what it took to start Python and `import numpy` in our
+[Linux benchmark](#results).
+
+| Metric           | Without index | With index | Reduction |
+| ---------------- | ------------: | ---------: | --------: |
+| Total syscalls   |         3,344 |        707 |     78.9% |
+| `newfstatat`     |           527 |         86 |     83.7% |
+| `openat`         |           342 |         96 |     71.9% |
+| Time in syscalls |      15.69 ms |    4.10 ms |     73.9% |
+| Elapsed time     |    1210.06 ms | 1296.27 ms |     -7.1% |
+
+Nix knows every file in an environment when it builds it, so why should
+Python have to rediscover them with thousands of `stat`, `listdir` and
+`open` calls every time you start a process?
+
+Instead, the environment ships an *index* of its modules and their
+bytecode. The nice thing about an immutable store is that we can trust
+the index even when it tells us a module *isn't* there. Python can move
+on to the next directory without checking the filesystem.
+
+The whole implementation is one dependency-free Python file,
+[`nix_importer.py`](./nix_importer.py). It is both the importer and the
+tool that builds the indexes.
 
 ## Usage
 
-Add the default overlay and use `withPackagesIndexed` wherever you want
-an indexed environment. Replace `/path/to/nix-python-import` with the path
-to your checkout.
+If you already use `python3.withPackages`, you can keep your package
+selection as is. Just add the overlay and change `withPackages` to
+`withPackagesIndexed`, as in this example using a local checkout.
 
 ```nix
 let
@@ -30,17 +48,18 @@ pkgs.python3.withPackagesIndexed (ps: [
 ])
 ```
 
-The overlay adds two builders to each native CPython 3 interpreter.
-`withPackagesIndexed` takes the same package selection function as
-`withPackages`. You can also pass any of the usual `buildEnv.override`
-options to `buildEnvIndexed.override`.
+If you use `buildEnv.override` to customize your environment, there's a
+`buildEnvIndexed.override` that takes the same options.
 
-Both builders live in `passthru`, so adding the overlay leaves existing
-store paths unchanged. You choose which environments to index.
+The overlay adds both builders to each native CPython 3 interpreter as
+`passthru` attributes, so you can apply it without changing a single
+store path. Nothing downstream rebuilds until you switch an environment
+over.
 
 ### Without an overlay
 
-Use `forPython` to add the builders to a single interpreter.
+If you'd like to try it on just one interpreter, `forPython` gives you
+the same two builders without having to apply an overlay to nixpkgs.
 
 ```nix
 let
@@ -54,10 +73,11 @@ in
 python.withPackagesIndexed (ps: [ ps.numpy ps.scipy ])
 ```
 
-### Index every environment
+### Indexing every environment
 
-`overlayEverywhere` replaces `withPackages` and `buildEnv` with their indexed
-versions. This also affects environments that nixpkgs builds internally.
+You can also go the other way and have `withPackages` and `buildEnv`
+themselves build indexed environments. With `overlayEverywhere`, even
+the calls to `withPackages` inside nixpkgs pick up the importer.
 
 ```nix
 let
@@ -69,19 +89,22 @@ in
 pkgs.python3.withPackages (ps: [ ps.numpy ])
 ```
 
-**Expect rebuilds.** Each indexed environment gets a new store path, as
-does anything built with it. That includes packages you might not expect,
-such as `gobject-introspection`. Consider using your own binary cache if
-you enable indexing across nixpkgs.
+It's easy to underestimate how much of nixpkgs this will rebuild.
+`gobject-introspection`, for instance, uses a Python environment at
+build time. Changing the store path of that environment changes the
+store path of `gobject-introspection` and, in turn, of everything that
+depends on it. If you go this route, you'll probably want a binary
+cache of your own.
 
-The overlay leaves the interpreter and individual Python packages alone.
-Cross-compiled interpreters keep their usual environments because the
-indexer needs to run the target interpreter at build time.
+The interpreter and individual Python packages keep their store paths.
+Cross-compiled interpreters keep their usual environments as well, since
+we need to run the target interpreter at build time to compile the bytecode.
 
 ### Flake outputs
 
-With `nix-python-import` as a flake input, you can skip the local import
-and substitute the corresponding flake output in each example.
+If you have `nix-python-import` as a flake input, you can drop the
+`npi = import ...` line in any of the examples above and use the
+corresponding flake output.
 
 | Local checkout | Flake input |
 | --- | --- |
@@ -89,30 +112,39 @@ and substitute the corresponding flake output in each example.
 | `npi.forPython` | `nix-python-import.lib.forPython` |
 | `npi.overlayEverywhere` | `nix-python-import.overlays.everywhere` |
 
-## Benchmarks
+## Results
 
-The [benchmark](./tests/bench.py) compares
-`python3.withPackages (ps: [ ps.numpy ])` with the same environment built
-using `withPackagesIndexed`. Each row includes interpreter startup.
-The last three include `import numpy` too.
+We compared `python3.withPackages (ps: [ ps.numpy ])` with the same
+environment built using `withPackagesIndexed` on x86-64 Linux, with
+CPython 3.13.12 and NumPy 2.4.2.
 
-| Workload                      | Standard                                | Indexed                               |
-| ----------------------------- | --------------------------------------- | ------------------------------------- |
-| Startup, no-op                | 12.6 ms, 553 syscalls, 8 store paths    | 13.2 ms, 494 syscalls, 8 store paths  |
-| `import numpy`                | 70.3 ms, 3,374 syscalls, 12 store paths | 64.1 ms, 755 syscalls, 12 store paths |
-| `inspect.getmodule`           | 74.0 ms, 5,848 syscalls, 12 store paths | 64.5 ms, 800 syscalls, 12 store paths |
-| `importlib.metadata`          | 90.2 ms, 4,816 syscalls, 15 store paths | 80.0 ms, 898 syscalls, 15 store paths |
-| `inspect.getsource`, 20 times | 71.2 ms, 3,403 syscalls, 12 store paths | 64.4 ms, 762 syscalls, 12 store paths |
+| Workload                      | Standard                                  | Indexed                                 |
+| ----------------------------- | ----------------------------------------- | --------------------------------------- |
+| Startup, no-op                | 97.8 ms, 533 syscalls, 7 store paths      | 103.6 ms, 453 syscalls, 7 store paths   |
+| `import numpy`                | 1210.1 ms, 3,344 syscalls, 11 store paths | 1296.3 ms, 707 syscalls, 11 store paths |
+| `inspect.getmodule`           | 1667.4 ms, 5,820 syscalls, 11 store paths | 967.0 ms, 752 syscalls, 11 store paths  |
+| `importlib.metadata`          | 1494.1 ms, 4,788 syscalls, 14 store paths | 1288.1 ms, 849 syscalls, 14 store paths |
+| `inspect.getsource`, 20 times | 1413.8 ms, 3,372 syscalls, 11 store paths | 1125.8 ms, 715 syscalls, 11 store paths |
 
-Times are medians of 15 runs on Linux with a warm page cache. The benchmark
-uses separate `strace` runs to count system calls and distinct store paths,
-including symlink targets.
+How much time does skipping a few thousand system calls actually save?
+In an earlier run, starting Python and importing NumPy went from 70.3 ms
+to 64.1 ms. On the heavily loaded machine we used for the tables above,
+the same command took 7.1% longer with the index, even though Python
+spent 73.9% less time in system calls.
 
-Fewer filesystem calls can make a bigger difference when the Nix store
-lives on a network filesystem. If your store fetches whole paths on first
-access, the path count matters too. It stayed the same in all five tests.
+We'd expect those calls to matter most if your Nix store lives on a
+network filesystem. And if your store fetches a whole store path the
+first time you touch it, you might also care how many distinct paths
+Python visits along the way. We counted those too, including symlink
+targets, and the count stayed the same in all five cases.
 
-You can run the benchmark on Linux with Nix.
+The [benchmark](./tests/bench.py) includes interpreter startup in every
+row and `import numpy` in the last three workloads as well. Both timings
+are medians of 15 runs with a warm page cache. We use `strace -f -c` to
+measure system CPU time spent in syscalls across all threads and run
+Python separately without tracing to measure elapsed time.
+
+You can run the same benchmark on Linux with Nix.
 
 ```sh
 nix run github:pdtpartners/nix-python-import#bench
@@ -120,94 +152,113 @@ nix run github:pdtpartners/nix-python-import#bench
 
 ## Import behavior
 
-Python still checks built-in and frozen modules first, then searches
-`sys.path` in order. The importer adds a hook for each index at the front
-of `sys.path_hooks`. You can give a custom hook priority by inserting it
-ahead of the index hooks.
+If you happen to name your script `numpy.py` and try to `import numpy`
+from it, you can still end up importing your own script, just as you
+would with `withPackages`.
 
-`PYTHONPATH`, user site-packages, `.pth` files and zip archives work as
-usual. You can change `sys.path` at runtime, and a namespace package can
-span indexed and unindexed directories.
+We use path hooks so that Python's own import rules stay in charge.
+Python checks built-in and frozen modules first, then works its way
+down `sys.path`. The importer only gets a say when Python reaches a
+directory we've indexed.
 
-Within an indexed directory, Python trusts the index. If a module is
-missing, the search moves on to the next entry without checking the disk.
-That's safe because files in the Nix store are immutable.
+`PYTHONPATH`, user site-packages, `.pth` files, zip imports and runtime
+changes to `sys.path` all work as usual, and a namespace package can span
+indexed and unindexed directories. We install one hook per index at the
+front of `sys.path_hooks`, so you can give a custom hook priority by
+inserting it ahead of ours.
 
-The importer loads pure Python modules from bytecode and keeps their
-original filenames for tracebacks, `inspect` and `importlib.resources`.
-CPython loads native extensions directly from disk. If a source file
-fails to compile at build time, Python tries it again on import, so you
-still get a `SyntaxError` at the usual point.
+Pure Python modules run from indexed bytecode, but their filenames stay
+the same. Tracebacks still point at your source files, and `inspect` and
+`importlib.resources` can find them as usual. CPython loads native
+extensions directly from disk. We also leave it up to Python to load
+any source file that failed to compile at build time, so you get the
+`SyntaxError` when you try to import it.
 
 ### Limitations
 
-A `.pth` file activates the importer during `site` initialization.
-`python -S` and embedded interpreters that skip `site` bypass it.
-`python -O` and `python -OO` also bypass it because the index contains
-only unoptimized bytecode.
+A `.pth` file loads the importer during `site` initialization, so
+`python -S` and embedded interpreters that skip `site` run without it.
+The same goes for `python -O` and `python -OO`, since the index only
+contains bytecode compiled at optimization level 0.
 
-Using `ignoreCollisions` to shadow standard library modules is unsupported.
+We don't support shadowing standard library modules with `ignoreCollisions`.
 
 ## How it works
 
-[`nix_importer.py`](./nix_importer.py) builds the indexes and handles
-imports. It uses only the Python standard library.
-
 ### Building the indexes
 
-Nix indexes the standard library once per interpreter and `site-packages`
-once per package. Environments that share an interpreter or a package
-can reuse that work.
+Suppose you add SciPy to the NumPy environment we benchmarked above.
+There's no reason to compile NumPy all over again, so Nix indexes
+`site-packages` once per package, just as it indexes the standard
+library once per interpreter.
 
-After `buildEnv` runs your `postBuild` script, the indexer scans the
-finished environment. It follows symlinks to find the right bytecode
-for each source file, even when two packages provide the same filename.
-The indexer copies that bytecode from the package indexes and compiles
-any new source files.
+There's still a little work to do once `buildEnv` has put the environment
+together. Two packages might provide a file with the same name, or you
+might have added files of your own in `postBuild`. We scan the finished
+`site-packages` and follow the symlinks to see which files actually made
+it into the environment. For each source file we can then copy the right
+bytecode out of the package index, compiling only what's new.
 
-The environment keeps local copies of the importer and the standard
-library index alongside its own index in `site-packages`. Loading pure
-Python bytecode then requires no reads from individual package store paths.
+Why copy the bytecode at all? If we left it in the package indexes,
+you might have to fetch a separate store path for every package you
+import. We keep the finished index, a copy of the standard library
+index and the importer itself in the environment's `site-packages`,
+so Python can load all that bytecode from a single store path.
 
 ### Looking up modules
 
-At startup, the importer memory-maps both indexes. It decodes the entries
-for each top-level directory on first use. Each index recognizes both the
-original store path and the prefix Python used to load the importer.
-Run Python through a symlink such as `./result` and module filenames
-keep that prefix.
+At startup the importer memory-maps both indexes, but it only decodes
+the entries for a top-level directory the first time it needs them.
+In our NumPy and SciPy environment, you can `import numpy` without having
+to unpack the list of modules in SciPy.
 
-The importer also uses the index to avoid repeated filesystem checks in
-the standard library.
+Each index recognizes both the absolute store path it recorded at build
+time and the prefix Python used to load the importer. That's what makes
+a symlinked profile or a `nix build` result work. If Python sees a path
+through `./result`, the index recognizes it and preserves that spelling
+in module filenames.
+
+### After the import
+
+Even after Python has found and loaded a module, the standard library
+keeps asking the filesystem questions whose answers Nix fixed at build
+time. There are three places where we put the index to use again.
 
 - A single call to `inspect.getmodule()` can walk the symlinks for every
-  loaded module. The importer caches real paths for modules it finds,
-  including those Python loaded from indexed directories before activation.
-  It patches `os.path.exists()` and `os.path.realpath()` to use that cache.
-- `inspect.getsource()` reads the source file on the first call. For cached
-  module paths, `linecache.checkcache()` skips the usual size and timestamp
-  checks on subsequent calls. It still checks files elsewhere.
-- `importlib.metadata` gets distribution metadata through
-  `PathFinder.find_distributions()`. The importer reads `.dist-info` and
-  `.egg-info` files from the index for queries such as `version()` and
-  `entry_points()`. Python scans other directories in `sys.path` order.
+  module you've imported. We already know where those symlinks lead,
+  so the importer caches each indexed module's real path and patches
+  `os.path.exists()` and `os.path.realpath()` to use that cache. It also
+  picks up modules Python loaded from indexed directories before the
+  importer got a chance to run.
+- The first time you call `inspect.getsource()`, Python still has to
+  read the source. Once it's in `linecache`, though, there's no reason
+  to keep checking whether it's changed. `linecache.checkcache()` skips
+  the size and timestamp checks for cached module paths and keeps doing
+  them for files elsewhere.
+- To answer a question as simple as `importlib.metadata.version("numpy")`,
+  Python needs the distribution metadata. We pack the contents of
+  `.dist-info` and `.egg-info` directories into the index as well, so
+  `PathFinder.find_distributions()` can serve `version()` and
+  `entry_points()` from it while still searching unindexed directories
+  in `sys.path` order.
 
 ## Development
 
-Run the Python tests from the repository root.
+If you're working on the importer, you can run the Python tests directly
+from the root of the repository.
 
 ```sh
 nix develop
 python3 -m unittest discover --verbose --start-directory tests
 ```
 
-`nix flake check` also runs the [Nix integration tests](./tests/nix).
-They cover activation, both overlays, `forPython`, cross-compilation and
-imports from scientific Python packages.
+`nix flake check` runs those tests along with the [Nix integration
+tests](./tests/nix), which cover activation, both overlays, `forPython`,
+cross-compilation and imports from scientific Python packages.
 
 ## License
 
-[MIT](./LICENSE)
+`nix-python-import` is licensed under the [MIT License](./LICENSE).
 
 [ci-badge]: https://github.com/pdtpartners/nix-python-import/actions/workflows/ci.yml/badge.svg
 [ci]: https://github.com/pdtpartners/nix-python-import/actions?query=workflow%3ACI
