@@ -3,15 +3,13 @@
   python,
 }:
 
-# The .pth file activates the importer for the interpreter, its console
-# scripts and symlinked profiles, and the index covers the final tree.
 let
   override = pkgs.writeTextDir "activation_override.py" ''
     VALUE = "override"
   '';
 
-  # A console script runs the interpreter itself, so its standard library is
-  # found at the recorded store path rather than under the environment.
+  # The shebang points straight to the interpreter. The standard library
+  # index must recognize the interpreter's own store path.
   console = pkgs.writeText "activation-console" ''
     #!${python.interpreter}
     import linecache, nix_importer, activation_fixture
@@ -37,8 +35,8 @@ let
   };
 in
 pkgs.runCommand "nix-python-import-activation-check" { } ''
-  # PYTHONPATH keeps priority. The fixture, imported by its own .pth file
-  # after ours, and the module added by postBuild come from the index.
+  # PYTHONPATH still wins. The fixture's .pth file runs after ours, so
+  # even its early import should use the index.
   PYTHONPATH=${override} ${indexed}/bin/python -c '
   import sys, nix_importer, activation_override, activation_fixture, activation_post_build
   assert activation_override.VALUE == "override"
@@ -48,7 +46,7 @@ pkgs.runCommand "nix-python-import-activation-check" { } ''
   assert isinstance(activation_post_build.__loader__, nix_importer.Loader)
   '
 
-  # A symlinked profile serves the standard library and packages under its own prefix.
+  # Both indexes must preserve the profile prefix in __file__.
   ln -s ${indexed} "$TMPDIR/profile"
   "$TMPDIR/profile/bin/python" -c '
   import os, linecache, nix_importer, activation_fixture

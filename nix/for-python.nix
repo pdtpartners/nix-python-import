@@ -1,13 +1,9 @@
-# Decorate one interpreter with buildEnvIndexed and withPackagesIndexed.
-# Indexes are built by running the interpreter, so it must be a native
-# CPython 3.
+# Use native CPython 3 only. The build runs the interpreter to compile
+# bytecode, and the importer relies on CPython internals.
 #
-# Both are passthru attributes next to buildEnv and withPackages.
-# mkDerivation excludes passthru from the derivation, so every store path is
-# unchanged, and passthru survives both toPythonModule, which threads the
-# interpreter into its package set as ps.python, and interpreter overrides,
-# because makeOverridable reapplies overrideAttrs functions after
-# python.override.
+# Adding the builders to passthru keeps the interpreter's derivation
+# unchanged. toPythonModule preserves them on ps.python, and makeOverridable
+# reapplies overrideAttrs after python.override.
 { pkgs, python }:
 let
   supported =

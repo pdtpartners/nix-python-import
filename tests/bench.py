@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-"""Measure the wall time, syscall counts and store paths shown in the README.
+"""Generate the README benchmark table.
 
-Usage: bench.py STRACE STANDARD INDEXED, the last two being Python interpreters.
+    bench.py STRACE STANDARD INDEXED
+
+Pass the paths to strace and the two Python interpreters. Run strace
+separately for each count so tracing doesn't affect the timings.
 """
 
 import os
@@ -26,7 +29,7 @@ STORE = re.compile(r"/nix/store/[a-z0-9]{32}-[^/]+")
 
 
 def wall_time(python, source):
-    """Median milliseconds to run source in a fresh interpreter."""
+    """Return the median runtime in milliseconds, including interpreter startup."""
     times = []
     for _ in range(RUNS):
         started = time.perf_counter()
@@ -36,7 +39,7 @@ def wall_time(python, source):
 
 
 def syscalls(strace, python, source):
-    """Count the syscalls of running source in a fresh interpreter."""
+    """Count system calls across all threads in one run."""
     with tempfile.TemporaryDirectory() as directory:
         summary = Path(directory, "summary")
         subprocess.run(
@@ -50,7 +53,7 @@ def syscalls(strace, python, source):
 
 
 def store_paths(strace, python, source):
-    """Count the store paths touched by running source in a fresh interpreter, symlink targets included."""
+    """Count distinct store paths in the file trace, including symlink targets."""
     with tempfile.TemporaryDirectory() as directory:
         trace = Path(directory, "trace")
         subprocess.run(

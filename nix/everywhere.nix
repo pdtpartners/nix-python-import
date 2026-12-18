@@ -1,12 +1,8 @@
 final: prev:
 
-# Index every environment: for each interpreter that overlay.nix decorates,
-# withPackages and buildEnv become the withPackagesIndexed and
-# buildEnvIndexed it adds, so every Python environment in the package set is
-# indexed, with no opt-out. Unlike that overlay, this changes the store path
-# of every environment, and so of everything built with one, which is much
-# of nixpkgs. Interpreters and packages keep their store paths, and
-# interpreters that cannot build indexes keep their environments.
+# Replace both environment builders wherever the default overlay added
+# indexed versions. This also changes the store paths of packages that
+# use a Python environment during their build.
 {
   pythonInterpreters = builtins.mapAttrs (
     _: python:

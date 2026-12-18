@@ -9,7 +9,7 @@ let
   project = import ../..;
   upstreamPkgs = nixpkgs.legacyPackages.${system};
 
-  # Import real packages from an indexed environment of them.
+  # stack.py checks which loader handled each import and tracks file access.
   stack =
     name: packages: modules:
     pkgs.runCommand "nix-python-import-${name}-check" { } ''
@@ -55,7 +55,7 @@ in
         "scipy"
         "pandas"
         "sklearn"
-        # Imports its package's __init__ as the module statsmodels.__init__.
+        # This imports statsmodels.__init__ as a separate module.
         "statsmodels.api"
       ];
 }

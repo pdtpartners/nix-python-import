@@ -1,4 +1,4 @@
-"""Build indexes and run Python with them installed, in fresh processes."""
+"""Build test indexes and run each import scenario in a fresh interpreter."""
 
 import os
 import subprocess
@@ -18,7 +18,7 @@ INHERITED = (
     "PYTHONSAFEPATH",
     "PYTHONUSERBASE",
 )
-# Tests import nix_importer from the source tree.
+# Prefer the checkout over any installed copy of nix_importer.
 sys.path.insert(0, str(ROOT))
 
 
@@ -41,19 +41,19 @@ def check(command, **kwargs):
 
 
 def pack(prefix, directory, output, reuse=(), **kwargs):
-    """Index prefix/directory into output, reusing bytecode from reuse."""
+    """Run the indexer with any existing indexes supplied by the test."""
     command = [sys.executable, str(IMPORTER), str(prefix), directory, str(output), *map(str, reuse)]
     return check(command, **kwargs)
 
 
 def run(source, *, indexes=(), path=(), env=None, flags=(), importer=ROOT):
-    """Run source with indexes installed and path prepended to sys.path.
+    """Install the indexes in a fresh interpreter, then run the test code.
 
-    The importer is imported from `importer`, then indexes are installed and
-    the source is executed in a clean environment. Everything it imports goes
-    through the installed indexes exactly as it would in an environment. The
-    source may call `spy(module, *names, prefix)` to record, in `touched`,
-    the calls of the named functions of a module on paths under prefix.
+    Put the importer directory first on sys.path and append the entries
+    in path. Use env to set PYTHONPATH when a fixture needs higher priority.
+
+    Test code can call spy(module, *names, prefix=...) to log calls under
+    that prefix. Each entry in touched is a (function name, path) pair.
     """
     bootstrap = f"""
 import os, sys

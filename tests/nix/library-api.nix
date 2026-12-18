@@ -3,8 +3,8 @@
   pkgs,
 }:
 
-# forPython decorates one interpreter without an overlay, preserving its
-# store path and threading withPackagesIndexed through package overrides.
+# Applying packageOverrides after forPython should preserve the indexed
+# builders and let them see the new packages.
 let
   python = pkgs.python3;
 

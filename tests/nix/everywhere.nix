@@ -5,9 +5,6 @@
   upstreamPkgs,
 }:
 
-# The everywhere overlay indexes every environment: those of withPackages
-# and buildEnv, and those nixpkgs builds with them, while interpreters and
-# packages keep their store paths.
 let
   pkgs = import nixpkgs {
     inherit system;
@@ -20,6 +17,7 @@ let
     extraLibs = six python.pkgs;
     ignoreCollisions = true;
   };
+  # writePython3Bin builds its own environment inside nixpkgs.
   script = pkgs.writers.writePython3Bin "everywhere-script" { libraries = six python.pkgs; } ''
     import six
     import nix_importer
@@ -32,7 +30,7 @@ assert python.outPath == upstreamPkgs.python3.outPath;
 assert python.pkgs.six.outPath == upstreamPkgs.python3.pkgs.six.outPath;
 assert environment.drvPath == (python.withPackagesIndexed six).drvPath;
 assert environment.drvPath != (upstreamPkgs.python3.withPackages six).drvPath;
-# The interpreter an environment and a package set refer back to is the decorated one.
+# Both references back to Python should still use the indexed builders.
 assert (environment.python.withPackages six).drvPath == environment.drvPath;
 assert (python.pkgs.python.withPackages six).drvPath == environment.drvPath;
 pkgs.runCommand "nix-python-import-everywhere-check" { } ''

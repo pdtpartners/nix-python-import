@@ -4,22 +4,20 @@
   buildEnv,
 }:
 
-# python.buildEnvIndexed: python.buildEnv plus an index of every module in
-# the environment, activated from a .pth file in its site-packages. Like
-# buildEnv, it takes its arguments through override.
+# Keep buildEnv's calling convention so callers can pass options through
+# buildEnvIndexed.override.
 let
   inherit (pkgs) lib;
   importer = pkgs.callPackage ./importer.nix { inherit python; };
 
-  # Index the modules under prefix/directory, copying bytecode from other indexes.
   index =
     name: prefix: directory: reuse:
     pkgs.runCommand "${name}-index" { } ''
       ${python.interpreter} ${../nix_importer.py} ${prefix} ${directory} "$out" ${toString reuse}
     '';
 
-  # One index per interpreter for its standard library, and one per package
-  # for its site-packages. Both are shared by every environment using them.
+  # Separate derivations let environments share the cost of compiling
+  # the standard library and any packages they have in common.
   stdlib = index "${python.name}-stdlib" python (dirOf python.sitePackages) [ ];
   package = package: index package.name package python.sitePackages [ ];
 in
@@ -38,11 +36,9 @@ lib.makeOverridable (
     args
     // {
       extraLibs = packages;
-      # Runs after the user's postBuild, so the index sees the final tree.
-      # The importer's links into its own package are replaced by copies
-      # and the standard library index is copied too, so importing pure
-      # Python modules touches no store path but the environment's and
-      # the interpreter's.
+      # Index the final tree, including files added by the caller's postBuild.
+      # Copy the importer and the standard library index into the environment
+      # so startup won't fetch extra store paths on a remote store.
       postBuild = postBuild + ''
         for link in "${site}"/nix_importer.py "${site}"/__pycache__/nix_importer.*.pyc; do
           cp --remove-destination "$(readlink "$link")" "$link"

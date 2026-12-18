@@ -1,7 +1,7 @@
 { python, runCommand }:
 
-# nix_importer as a Python package, byte-compiled so that importing it from
-# the .pth file never has to compile source.
+# The .pth file imports nix_importer before any index is available.
+# Compile it here so Python can load its bytecode at startup.
 python.pkgs.toPythonModule (
   runCommand "${python.libPrefix}-nix-python-import" { } ''
     site="$out/${python.sitePackages}"
