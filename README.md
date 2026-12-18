@@ -10,11 +10,11 @@ Here's what it took to start Python and `import numpy` in our
 
 | Metric           | Without index | With index | Reduction |
 | ---------------- | ------------: | ---------: | --------: |
-| Total syscalls   |         3,344 |        707 |     78.9% |
-| `newfstatat`     |           527 |         86 |     83.7% |
-| `openat`         |           342 |         96 |     71.9% |
-| Time in syscalls |      15.69 ms |    4.10 ms |     73.9% |
-| Elapsed time     |    1210.06 ms | 1296.27 ms |     -7.1% |
+| Total syscalls   |         3,428 |        794 |     76.8% |
+| `newfstatat`     |           519 |         78 |     85.0% |
+| `openat`         |           324 |         78 |     75.9% |
+| Time in syscalls |       4.14 ms |    0.95 ms |     77.1% |
+| Elapsed time     |      74.08 ms |   67.97 ms |      8.3% |
 
 Nix knows every file in an environment when it builds it, so why should
 Python have to rediscover them with thousands of `stat`, `listdir` and
@@ -115,34 +115,35 @@ corresponding flake output.
 ## Results
 
 We compared `python3.withPackages (ps: [ ps.numpy ])` with the same
-environment built using `withPackagesIndexed` on x86-64 Linux, with
-CPython 3.13.12 and NumPy 2.4.2.
+environment built using `withPackagesIndexed`. We ran the benchmark on
+an Intel Xeon 6975P-C running x86-64 Linux with CPython 3.13.12 and
+NumPy 2.4.2.
 
-| Workload                      | Standard                                  | Indexed                                 |
-| ----------------------------- | ----------------------------------------- | --------------------------------------- |
-| Startup, no-op                | 97.8 ms, 533 syscalls, 7 store paths      | 103.6 ms, 453 syscalls, 7 store paths   |
-| `import numpy`                | 1210.1 ms, 3,344 syscalls, 11 store paths | 1296.3 ms, 707 syscalls, 11 store paths |
-| `inspect.getmodule`           | 1667.4 ms, 5,820 syscalls, 11 store paths | 967.0 ms, 752 syscalls, 11 store paths  |
-| `importlib.metadata`          | 1494.1 ms, 4,788 syscalls, 14 store paths | 1288.1 ms, 849 syscalls, 14 store paths |
-| `inspect.getsource`, 20 times | 1413.8 ms, 3,372 syscalls, 11 store paths | 1125.8 ms, 715 syscalls, 11 store paths |
+| Workload                      | Standard                                | Indexed                               |
+| ----------------------------- | --------------------------------------- | ------------------------------------- |
+| Startup, no-op                | 12.2 ms, 508 syscalls, 5 store paths    | 13.1 ms, 424 syscalls, 5 store paths  |
+| `import numpy`                | 74.1 ms, 3,428 syscalls, 9 store paths  | 68.0 ms, 794 syscalls, 9 store paths  |
+| `inspect.getmodule`           | 77.1 ms, 5,897 syscalls, 9 store paths  | 68.5 ms, 840 syscalls, 9 store paths  |
+| `importlib.metadata`          | 95.0 ms, 4,865 syscalls, 12 store paths | 85.8 ms, 934 syscalls, 12 store paths |
+| `inspect.getsource`, 20 times | 74.7 ms, 3,456 syscalls, 9 store paths  | 68.9 ms, 802 syscalls, 9 store paths  |
 
-How much time does skipping a few thousand system calls actually save?
-In an earlier run, starting Python and importing NumPy went from 70.3 ms
-to 64.1 ms. On the heavily loaded machine we used for the tables above,
-the same command took 7.1% longer with the index, even though Python
-spent 73.9% less time in system calls.
+Starting Python and importing NumPy took 6.11 ms less with the index
+(8.3%). All four workloads that imported NumPy ran faster, while
+the no-op startup took 0.9 ms longer.
 
-We'd expect those calls to matter most if your Nix store lives on a
-network filesystem. And if your store fetches a whole store path the
-first time you touch it, you might also care how many distinct paths
-Python visits along the way. We counted those too, including symlink
-targets, and the count stayed the same in all five cases.
+We'd expect fewer filesystem calls to make the biggest difference if
+your Nix store lives on a network filesystem. If your store fetches
+each store path in full on first access, the number of distinct paths
+Python visits also matters. We counted those paths, including symlink
+targets. The index left the count unchanged in all five workloads.
 
 The [benchmark](./tests/bench.py) includes interpreter startup in every
-row and `import numpy` in the last three workloads as well. Both timings
-are medians of 15 runs with a warm page cache. We use `strace -f -c` to
-measure system CPU time spent in syscalls across all threads and run
-Python separately without tracing to measure elapsed time.
+row and `import numpy` in the last three workloads as well. We ran the
+full benchmark once to warm the page cache. Each time shown is the
+median of 15 runs. We measured elapsed time without tracing and used
+`strace -f -c` in separate runs to measure system CPU time across all
+threads. Syscall counts come from a single trace per workload and
+environment.
 
 You can run the same benchmark on Linux with Nix.
 
