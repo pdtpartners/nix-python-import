@@ -1,9 +1,10 @@
-"""Import a stack of packages in an indexed environment.
+"""Check indexed imports and file access in a Python environment.
 
-Usage: stack.py MODULE... Every module imported from the environment's
-site-packages must have come from the index, and inspecting the imported
-code or reading the environment's distribution metadata must not touch
-site-packages on the filesystem.
+    stack.py MODULE ...
+
+Check the loader for each requested module and its Python dependencies.
+Once imports finish, only the first source lookup should need to read
+from site-packages.
 """
 
 import importlib
@@ -29,7 +30,7 @@ touched = []
 
 
 def spy(module, *names):
-    """Record in touched the calls of the named functions of module on paths under site."""
+    """Record calls to the named functions for paths under site-packages."""
     for name in names:
 
         def wrapper(path, *args, function=getattr(module, name), name=name, **kwargs):
@@ -54,7 +55,7 @@ for name in [distribution.metadata["Name"] for distribution in metadata.distribu
 assert not touched, touched
 
 for function in functions:
-    source = inspect.getsource(function)  # the one read of the source file
+    source = inspect.getsource(function)  # Populate linecache before measuring.
     touched.clear()
     assert inspect.getsource(function) == source
     assert not touched, touched

@@ -1,4 +1,4 @@
-"""Indexed imports behave exactly like Python's own, only without the syscalls."""
+"""Check import precedence, module attributes and filesystem access."""
 
 import importlib.util
 import os
@@ -32,8 +32,8 @@ class ImporterTests(unittest.TestCase):
         )
         write(cls.site / "fixture/data/payload.txt", "resource payload\n")
         write(cls.site / "__init__.py", "VALUE = 'top-level __init__'\n")
-        # A module shadowed by a package of its name, and one hiding a
-        # directory of its name that is no package.
+        # shadowed/ wins over shadowed.py because it has an __init__.py.
+        # Without one, portion/ loses to portion.py.
         write(cls.site / "shadowed.py", "VALUE = 'module'\n")
         write(cls.site / "shadowed/__init__.py", "VALUE = 'package'\n")
         write(cls.site / "portion.py", "VALUE = 'module'\n")
@@ -46,8 +46,8 @@ class ImporterTests(unittest.TestCase):
         write(cls.site / "fixture-1.2.3.dist-info/top_level.txt", "fixture\n")
         write(cls.site / "fixture-1.2.3.dist-info/licenses/LICENSE", "MIT\r\nlicense\n")
         write(cls.override / "mutable-0.1.dist-info/METADATA", "Metadata-Version: 2.1\nName: mutable\nVersion: 0.1\n")
-        # A package behind a chain of symlinks and a directory merged file by
-        # file, as buildEnv lays out an environment.
+        # buildEnv can link a whole package or merge files from several
+        # packages into one directory. Exercise both layouts.
         cls.store = cls.tmp / "store"
         write(cls.store / "chained/__init__.py", "VALUE = 'chained'\n")
         write(cls.store / "chained/deep/leaf.py", "VALUE = 'leaf'\n")
@@ -71,7 +71,7 @@ class ImporterTests(unittest.TestCase):
         cls.extension = cls.site / extension.name
         shutil.copy2(extension, cls.extension)
         shutil.copy2(extension, cls.override / extension.name)
-        # A package whose __init__ is an extension module.
+        # Use a native extension as the package's __init__.
         cls.extension_init = cls.site / "extpkg" / ("__init__" + extension.name.removeprefix("_csv"))
         cls.extension_init.parent.mkdir()
         shutil.copy2(extension, cls.extension_init)
@@ -112,8 +112,8 @@ class ImporterTests(unittest.TestCase):
         )
 
     def test_init_is_a_module_in_its_own_right(self):
-        # As in CPython, pkg.__init__ is a module of its own sharing the
-        # package's file, and an __init__ at the root is the module __init__.
+        # CPython loads pkg and pkg.__init__ as distinct modules from the
+        # same file. A top-level __init__.py is importable too.
         self.run_indexed(
             f"""
             import importlib.machinery, importlib.util, sys, nix_importer
@@ -124,7 +124,7 @@ class ImporterTests(unittest.TestCase):
             assert isinstance(init.__loader__, nix_importer.Loader)
             assert __init__.VALUE == "top-level __init__" and __init__.__file__ == {str(self.site / "__init__.py")!r}
             assert isinstance(__init__.__loader__, nix_importer.Loader)
-            # An extension __init__, which its loader alone would call a package.
+            # The extension loader alone would treat extpkg.__init__ as a package.
             assert importlib.util.find_spec("extpkg").submodule_search_locations == [{str(self.site / "extpkg")!r}]
             spec = importlib.machinery.PathFinder.find_spec("extpkg.__init__", [{str(self.site / "extpkg")!r}])
             assert spec.origin == {str(self.extension_init)!r} and spec.submodule_search_locations is None, spec
@@ -132,7 +132,6 @@ class ImporterTests(unittest.TestCase):
         )
 
     def test_packages_precede_modules_which_precede_namespace_portions(self):
-        # FileFinder's order between a directory and a file of one name.
         self.run_indexed(
             f"""
             import shadowed, portion
@@ -152,8 +151,8 @@ class ImporterTests(unittest.TestCase):
         )
 
     def test_paths_of_found_modules_are_answered_from_the_index(self):
-        # inspect.getmodule resolves the real path of every imported module,
-        # which walks every symlink of an environment; the index knows them.
+        # inspect.getmodule can resolve every loaded module's path in one
+        # call. Even a chain of symlinks should require no filesystem calls.
         self.run_indexed(
             f"""
             import inspect, os, fixture.child, chained.deep.leaf, merged.one, merged.two
@@ -167,7 +166,7 @@ class ImporterTests(unittest.TestCase):
             spy(os, "stat", "lstat", "readlink", prefix={str(self.site)!r})
             for module, path in real.items():
                 assert os.path.exists(module.__file__) and os.path.realpath(module.__file__) == path, module
-            assert inspect.getmodule(fixture.child.compute.__code__) is fixture.child  # scans every module
+            assert inspect.getmodule(fixture.child.compute.__code__) is fixture.child
             assert not touched, touched
             assert not os.path.exists({str(self.site / "fixture/missing.py")!r}) and touched
             """
@@ -186,8 +185,7 @@ class ImporterTests(unittest.TestCase):
         )
 
     def test_distribution_metadata_is_read_from_the_index(self):
-        # The distributions of an indexed directory come from the index, in
-        # sys.path order with those of other directories, which are scanned.
+        # The unindexed distribution on PYTHONPATH should appear first.
         self.run_indexed(
             f"""
             import io, os, pathlib
@@ -215,8 +213,8 @@ class ImporterTests(unittest.TestCase):
         )
 
     def test_source_lines_of_found_modules_are_not_revalidated(self):
-        # linecache checks a cached file's size and mtime on every use;
-        # files in an index cannot change, files elsewhere are still checked.
+        # linecache can trust the indexed file. It must still notice edits
+        # to the unindexed module in the same process.
         self.run_indexed(
             f"""
             import inspect, linecache, os, fixture.child, namespace.mutable
@@ -282,8 +280,8 @@ class ImporterTests(unittest.TestCase):
         )
 
     def test_extension_modules(self):
-        # The site directory precedes the standard library here, as an
-        # environment's site-packages does not, so its _csv copy wins.
+        # Put the fixture on PYTHONPATH so its copy of _csv takes
+        # precedence over the standard library's.
         self.run_indexed(
             f"""
             import importlib.machinery, sys, nix_importer, _csv

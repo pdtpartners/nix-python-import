@@ -3,7 +3,6 @@
   python,
 }:
 
-# The unit tests as a flake check.
 let
   source = pkgs.lib.fileset.toSource {
     root = ../..;

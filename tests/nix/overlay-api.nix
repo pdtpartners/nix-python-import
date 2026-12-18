@@ -22,8 +22,7 @@ let
     ps:
     assert ps.python == customizedRegistryPython;
     assert ps.nixPythonImportRegistryApiSelf == customizedRegistryPython;
-    # The decoration threads into the package set fixed point like
-    # withPackages does.
+    # The package selector must see the indexed builders on ps.python too.
     assert ps.python ? withPackagesIndexed;
     [ ]
   );
@@ -31,7 +30,7 @@ in
 assert python.outPath == upstreamPython.outPath;
 assert python.buildEnv.drvPath == upstreamPython.buildEnv.drvPath;
 assert standardPython.drvPath == upstreamStandardPython.drvPath;
-# Downstream consumers of the interpreter must not rebuild under the overlay.
+# Enabling the default overlay shouldn't trigger downstream rebuilds.
 assert pkgs.python3Packages.setuptools.drvPath == upstreamPkgs.python3Packages.setuptools.drvPath;
 assert pkgs.gobject-introspection.drvPath == upstreamPkgs.gobject-introspection.drvPath;
 assert python ? withPackagesIndexed;

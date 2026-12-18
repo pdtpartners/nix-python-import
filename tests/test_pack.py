@@ -1,4 +1,4 @@
-"""The packer records every module file and directory and copies bytecode."""
+"""Check the index format, symlink handling and bytecode reuse."""
 
 import importlib.machinery
 import importlib.util
@@ -14,7 +14,7 @@ EXTENSION = importlib.machinery.EXTENSION_SUFFIXES[0]
 
 
 def entries(index):
-    """Every module of an index as key: (suffix, bytecode)."""
+    """Combine the module tables from all the trees in an index."""
     result = {}
     for top in list(index.trees):
         result.update(index.tree(top)[1])
@@ -73,7 +73,7 @@ class PackTests(unittest.TestCase):
         )
         self.assertEqual(sorted(index.trees), ["", "alpha-1.0.dist-info", "namespace", "package"])
         self.assertEqual(index.tree("namespace")[0], {"namespace", "namespace/data"})
-        # Without symlinks, only the directory itself has a recorded real path.
+        # With no symlinks, the root is the only real path we need to store.
         self.assertEqual([tree[2] for tree in map(index.tree, index.trees)], [{"": str(root)}, {}, {}, {}])
         self.assertEqual(index.real("package/__init__.py"), str(root / "package/__init__.py"))
         texts = index.tree("alpha-1.0.dist-info")[3]
@@ -107,6 +107,8 @@ class PackTests(unittest.TestCase):
         self.assertEqual(index.real("pkg/alias/module.py"), str(root / "pkg/sub/module.py"))
 
     def test_bytecode_is_copied_from_indexes_of_the_resolved_source(self):
+        # Both packages provide winner.py. The link in the final environment
+        # determines which bytecode to reuse, even under a different filename.
         one, two, final = self.tmp / "one", self.tmp / "two", self.tmp / "final"
         write(one / "winner.py", "VALUE = 'one'\n")
         write(one / "only_cached.py", "VALUE = 'not selected'\n")
